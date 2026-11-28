@@ -191,6 +191,7 @@ class TaskAdapter(
                 star.visibility = View.GONE
             } else {
                 star.visibility = View.VISIBLE
+                star.alpha = if (mode == Mode.DONE) 0.6f else 1f
                 if (t.starred) {
                     star.setImageResource(R.drawable.ic_star_filled)
                     star.setColorFilter(Pal.STAR)
@@ -217,7 +218,7 @@ class TaskAdapter(
             if (sb.isNotEmpty()) sb.append("  ")
             sb.append("${t.stepsDone}/${t.stepsTotal}")
         }
-        if (t.hasRepeat) {
+        if (t.hasRepeat && mode != Mode.DONE) {
             if (sb.isNotEmpty()) sb.append("  ")
             appendCachedIcon(sb, repeatIcon)
         }

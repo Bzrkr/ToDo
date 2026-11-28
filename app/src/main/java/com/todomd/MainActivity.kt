@@ -62,6 +62,7 @@ class MainActivity : Activity() {
     private lateinit var barContainer: LinearLayout
     private lateinit var sortRow: LinearLayout
     private lateinit var sortLabel: TextView
+    private lateinit var sortResetBtn: View
     private lateinit var contentFrame: FrameLayout
     private lateinit var emptyView: TextView
     private lateinit var searchHeader: SearchableHeader
@@ -170,11 +171,14 @@ class MainActivity : Activity() {
             background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 8)
             visibility = View.GONE
         }
-        sortRow.addView(sortLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
-        sortRow.addView(icon(R.drawable.ic_close, Pal.DIM) {
+        sortResetBtn = icon(R.drawable.ic_close, Pal.DIM) {
             sort = 0
             reload()
-        })
+        }.apply {
+            visibility = View.GONE
+        }
+        sortRow.addView(sortLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
+        sortRow.addView(sortResetBtn)
         root.addView(sortRow, LinearLayout.LayoutParams(MATCH, WRAP).apply {
             setMargins(dp(16), dp(8), dp(16), dp(4))
         })
@@ -431,6 +435,7 @@ class MainActivity : Activity() {
         }
         input.hint = if (currentTab == Tab.STARRED) "Новая важная задача" else "Новая задача"
         sortLabel.text = "Сортировка по ${sorts[sort]} ▾"
+        sortResetBtn.visibility = if (sort != 0) View.VISIBLE else View.GONE
     }
 
     private fun formatTabText(tab: Tab): CharSequence {
@@ -460,6 +465,7 @@ class MainActivity : Activity() {
 
     private fun reload() {
         sortLabel.text = "Сортировка по ${sorts[sort]} ▾"
+        sortResetBtn.visibility = if (sort != 0) View.VISIBLE else View.GONE
         refreshTabCounts()
         if (::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()) {
             performSearch(searchHeader.query, debounce = false)
