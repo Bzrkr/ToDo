@@ -8,6 +8,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.widget.AbsListView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -34,9 +35,17 @@ class CompletedActivity : Activity() {
     private lateinit var emptyView: TextView
     private lateinit var searchHeader: SearchableHeader
     private var searchJob: Job? = null
+    private var loadJob: Job? = null
     private val searchScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var sort = 0
     private val sorts = arrayOf("дате выполнения", "дате завершения", "названию")
+    private var loadedCount = 0
+    private var hasMore = true
+    private var isLoading = false
+
+    companion object {
+        private const val PAGE_SIZE = 50
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,12 +54,18 @@ class CompletedActivity : Activity() {
         adapter = TaskAdapter(
             this, Mode.DONE,
             onCheck = { t ->
-                // вернуть случайно завершённую задачу в «Запланировано»
-                store.restore(t.id)
-                Toast.makeText(this, "Возвращено в «Запланировано»", Toast.LENGTH_SHORT).show()
-                reload()
+                searchScope.launch {
+                    withContext(Dispatchers.IO) { store.restore(t.id) }
+                    Toast.makeText(this@CompletedActivity, "Возвращено в «Запланировано»", Toast.LENGTH_SHORT).show()
+                    reload()
+                }
             },
-            onStar = { store.toggleStar(it.id); reload() },
+            onStar = { item ->
+                searchScope.launch {
+                    withContext(Dispatchers.IO) { store.toggleStar(item.id) }
+                    reload()
+                }
+            },
             onOpen = { startActivity(Intent(this, TaskActivity::class.java).putExtra("id", it.id)) }
         )
 
@@ -109,6 +124,22 @@ class CompletedActivity : Activity() {
             divider = null
             selector = ColorDrawable(Color.TRANSPARENT)
             adapter = this@CompletedActivity.adapter
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
+                override fun onScroll(
+                    view: AbsListView?,
+                    firstVisibleItem: Int,
+                    visibleItemCount: Int,
+                    totalItemCount: Int
+                ) {
+                    val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()
+                    if (!isSearching && !isLoading && hasMore && totalItemCount > 0 &&
+                        firstVisibleItem + visibleItemCount >= totalItemCount - 5
+                    ) {
+                        loadNextPage()
+                    }
+                }
+            })
         }
         emptyView = label("Пока нет завершённых задач", 15f, Pal.SYNTAX).apply { gravity = Gravity.CENTER }
         list.emptyView = emptyView
@@ -151,19 +182,44 @@ class CompletedActivity : Activity() {
             performSearch(searchHeader.query, debounce = false)
             return
         }
-        val l = store.all(Folder.DONE)
-        val sorted = when (sort) {
-            0 -> l.sortedWith(
-                compareByDescending<Task> { it.due ?: LocalDate.MIN }
-                    .thenByDescending { it.completed ?: LocalDateTime.MIN }
-            )
-            1 -> l.sortedByDescending { it.completed ?: LocalDateTime.MIN }
-            else -> l.sortedBy { it.title.lowercase() }
+        searchJob?.cancel()
+        loadJob?.cancel()
+        loadedCount = 0
+        hasMore = true
+        isLoading = true
+        loadJob = searchScope.launch {
+            try {
+                val items = store.doneListItems(sort, PAGE_SIZE, 0)
+                adapter.set(items, "")
+                loadedCount = items.size
+                hasMore = items.size == PAGE_SIZE
+            } finally {
+                if (loadJob === coroutineContext[Job]) {
+                    isLoading = false
+                }
+            }
         }
-        adapter.set(sorted, "")
+    }
+
+    private fun loadNextPage() {
+        if (isLoading || !hasMore) return
+        isLoading = true
+        loadJob = searchScope.launch {
+            try {
+                val more = store.doneListItems(sort, PAGE_SIZE, loadedCount)
+                adapter.append(more)
+                loadedCount += more.size
+                hasMore = more.size == PAGE_SIZE
+            } finally {
+                if (loadJob === coroutineContext[Job]) {
+                    isLoading = false
+                }
+            }
+        }
     }
 
     private fun performSearch(query: String, debounce: Boolean = true) {
+        loadJob?.cancel()
         searchJob?.cancel()
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) {
@@ -174,9 +230,7 @@ class CompletedActivity : Activity() {
         emptyView.text = "Ничего не найдено"
         searchJob = searchScope.launch {
             if (debounce) delay(180)
-            val results = withContext(Dispatchers.Default) {
-                store.search(cleanQuery, Folder.DONE)
-            }
+            val results = store.searchListItems(cleanQuery, Folder.DONE)
             adapter.set(results, cleanQuery)
         }
     }
@@ -211,8 +265,10 @@ class CompletedActivity : Activity() {
             .setMessage("Все завершённые задачи будут перемещены в корзину.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Очистить") { _, _ ->
-                store.trashAllDone()
-                reload()
+                searchScope.launch {
+                    withContext(Dispatchers.IO) { store.trashAllDone() }
+                    reload()
+                }
             }
             .show()
     }

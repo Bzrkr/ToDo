@@ -94,3 +94,16 @@ class Task(
 private val ID_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
 
 fun newId(): String = LocalDateTime.now().format(ID_FMT) + "-" + (1000..9999).random()
+
+/** Облегчённая модель задачи для списков (без текста заметки и списка шагов). */
+data class TaskListItem(
+    val id: String,
+    val title: String,
+    val due: LocalDate? = null,
+    val starred: Boolean = false,
+    val completed: LocalDateTime? = null,
+    val hasRepeat: Boolean = false,
+    val stepsDone: Int = 0,
+    val stepsTotal: Int = 0,
+    val matchSnippet: String? = null
+)

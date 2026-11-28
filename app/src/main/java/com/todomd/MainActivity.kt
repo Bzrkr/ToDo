@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var emptyView: TextView
     private lateinit var searchHeader: SearchableHeader
     private var searchJob: Job? = null
+    private var loadJob: Job? = null
     private val searchScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var undoId: String? = null
     private val hideUndo = Runnable { undoBar.visibility = View.GONE }
@@ -50,7 +51,12 @@ class MainActivity : Activity() {
         adapter = TaskAdapter(
             this, Mode.PLANNED,
             onCheck = { complete(it) },
-            onStar = { store.toggleStar(it.id); reload() },
+            onStar = { item ->
+                searchScope.launch {
+                    withContext(Dispatchers.IO) { store.toggleStar(item.id) }
+                    reload()
+                }
+            },
             onOpen = { openTask(it) }
         )
 
@@ -190,25 +196,29 @@ class MainActivity : Activity() {
     private fun reload() {
         if (::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()) {
             performSearch(searchHeader.query, debounce = false)
-        } else {
-            adapter.set(store.plannedSorted(), "")
+            return
+        }
+        searchJob?.cancel()
+        loadJob?.cancel()
+        loadJob = searchScope.launch {
+            val items = store.plannedListItems()
+            adapter.set(items, "")
         }
     }
 
     private fun performSearch(query: String, debounce: Boolean = true) {
+        loadJob?.cancel()
         searchJob?.cancel()
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) {
             emptyView.text = "Все дела завершены.\nВремя чистого листа."
-            adapter.set(store.plannedSorted(), "")
+            reload()
             return
         }
         emptyView.text = "Ничего не найдено"
         searchJob = searchScope.launch {
             if (debounce) delay(180)
-            val results = withContext(Dispatchers.Default) {
-                store.search(cleanQuery, Folder.PLANNED)
-            }
+            val results = store.searchListItems(cleanQuery, Folder.PLANNED)
             adapter.set(results, cleanQuery)
         }
     }
@@ -227,33 +237,40 @@ class MainActivity : Activity() {
     private fun addTask() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
-        store.create(text)
         input.text.clear()
-        reload()
+        searchScope.launch {
+            withContext(Dispatchers.IO) { store.create(text) }
+            reload()
+        }
     }
 
-    private fun openTask(t: Task) {
+    private fun openTask(t: TaskListItem) {
         startActivity(Intent(this, TaskActivity::class.java).putExtra("id", t.id))
     }
 
-    private fun complete(t: Task) {
-        val done = store.complete(t.id)
-        if (done != null) {
-            undoId = done.id
-            undoText.text = if (done.repeat != null) "Завершено · создан следующий повтор" else "Задача завершена"
-            undoBar.visibility = View.VISIBLE
-            undoBar.removeCallbacks(hideUndo)
-            undoBar.postDelayed(hideUndo, 6000)
+    private fun complete(t: TaskListItem) {
+        searchScope.launch {
+            val done = withContext(Dispatchers.IO) { store.complete(t.id) }
+            if (done != null) {
+                undoId = done.id
+                undoText.text = if (done.repeat != null) "Завершено · создан следующий повтор" else "Задача завершена"
+                undoBar.visibility = View.VISIBLE
+                undoBar.removeCallbacks(hideUndo)
+                undoBar.postDelayed(hideUndo, 6000)
+            }
+            reload()
         }
-        reload()
     }
 
     private fun undo() {
-        undoId?.let { store.restore(it) }
+        val id = undoId ?: return
         undoId = null
         undoBar.removeCallbacks(hideUndo)
         undoBar.visibility = View.GONE
-        reload()
+        searchScope.launch {
+            withContext(Dispatchers.IO) { store.restore(id) }
+            reload()
+        }
     }
 
     private fun showMenu(anchor: View) {

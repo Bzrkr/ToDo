@@ -6,6 +6,29 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.todomd.Folder
 import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
+import java.time.LocalDateTime
+
+data class TaskListRow(
+    val id: String,
+    val title: String,
+    val due: LocalDate?,
+    val starred: Boolean,
+    val completed: LocalDateTime?,
+    val hasRepeat: Boolean,
+    val stepsRaw: String
+)
+
+data class TaskSearchRow(
+    val id: String,
+    val title: String,
+    val due: LocalDate?,
+    val starred: Boolean,
+    val completed: LocalDateTime?,
+    val hasRepeat: Boolean,
+    val stepsRaw: String,
+    val note: String
+)
 
 @Dao
 interface TaskDao {
@@ -14,6 +37,54 @@ interface TaskDao {
 
     @Query("SELECT * FROM tasks WHERE folder = :folder")
     suspend fun getByFolder(folder: Folder): List<TaskEntity>
+
+    @Query(
+        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+            "FROM tasks WHERE folder = 'PLANNED' " +
+            "ORDER BY (due IS NULL) ASC, due ASC, starred DESC, created ASC"
+    )
+    suspend fun getPlannedList(): List<TaskListRow>
+
+    @Query(
+        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+            "FROM tasks WHERE folder = 'DONE' " +
+            "ORDER BY (due IS NULL) ASC, due DESC, (completed IS NULL) ASC, completed DESC " +
+            "LIMIT :limit OFFSET :offset"
+    )
+    suspend fun getDoneListByDue(limit: Int, offset: Int): List<TaskListRow>
+
+    @Query(
+        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+            "FROM tasks WHERE folder = 'DONE' " +
+            "ORDER BY (completed IS NULL) ASC, completed DESC " +
+            "LIMIT :limit OFFSET :offset"
+    )
+    suspend fun getDoneListByCompleted(limit: Int, offset: Int): List<TaskListRow>
+
+    @Query(
+        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+            "FROM tasks WHERE folder = 'DONE' " +
+            "ORDER BY title COLLATE LOCALIZED ASC " +
+            "LIMIT :limit OFFSET :offset"
+    )
+    suspend fun getDoneListByTitle(limit: Int, offset: Int): List<TaskListRow>
+
+    @Query(
+        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+            "FROM tasks WHERE folder = 'TRASH' " +
+            "ORDER BY title COLLATE LOCALIZED ASC " +
+            "LIMIT :limit OFFSET :offset"
+    )
+    suspend fun getTrashList(limit: Int, offset: Int): List<TaskListRow>
+
+    @Query(
+        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw, note " +
+            "FROM tasks WHERE folder = :folder"
+    )
+    suspend fun getSearchRows(folder: Folder): List<TaskSearchRow>
+
+    @Query("UPDATE tasks SET folder = 'TRASH', updatedAt = :now WHERE folder = 'DONE'")
+    suspend fun trashAllDone(now: Long = System.currentTimeMillis())
 
     @Query("SELECT * FROM tasks WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): TaskEntity?

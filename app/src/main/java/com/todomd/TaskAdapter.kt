@@ -2,6 +2,7 @@ package com.todomd
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -22,17 +23,37 @@ enum class Mode { PLANNED, DONE, TRASH }
 class TaskAdapter(
     private val ctx: Context,
     private val mode: Mode,
-    private val onCheck: (Task) -> Unit,
-    private val onStar: (Task) -> Unit,
-    private val onOpen: (Task) -> Unit
+    private val onCheck: (TaskListItem) -> Unit,
+    private val onStar: (TaskListItem) -> Unit,
+    private val onOpen: (TaskListItem) -> Unit
 ) : BaseAdapter() {
 
-    private var items: List<Task> = emptyList()
+    private var items: MutableList<TaskListItem> = mutableListOf()
     private var highlightQuery: String = ""
+    private var today: LocalDate = LocalDate.now()
 
-    fun set(list: List<Task>, query: String = "") {
-        items = list
+    private val eventNormalIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_event, Pal.DIM) }
+    private val eventOverdueIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_event, Pal.ACCENT_COLOR) }
+    private val repeatIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_repeat, Pal.DIM) }
+
+    private fun createSmallIcon(res: Int, color: Int): Drawable {
+        val d = ctx.getDrawable(res)!!.mutate()
+        d.setTint(color)
+        val s = ctx.dp(13)
+        d.setBounds(0, 0, s, s)
+        return d
+    }
+
+    fun set(list: List<TaskListItem>, query: String = "") {
+        items = list.toMutableList()
         highlightQuery = query.trim()
+        today = LocalDate.now()
+        notifyDataSetChanged()
+    }
+
+    fun append(more: List<TaskListItem>) {
+        if (more.isEmpty()) return
+        items.addAll(more)
         notifyDataSetChanged()
     }
 
@@ -61,7 +82,7 @@ class TaskAdapter(
         val sub = ctx.label("", 12f, Pal.DIM, mono = true)
         val extra = ctx.label("", 11f, Pal.DIM, mono = true)
         val star = ImageView(ctx)
-        var task: Task? = null
+        var task: TaskListItem? = null
 
         init {
             wrap.tag = this
@@ -115,7 +136,7 @@ class TaskAdapter(
             wrap.addView(rootCol, FrameLayout.LayoutParams(MATCH, WRAP))
         }
 
-        fun bind(t: Task) {
+        fun bind(t: TaskListItem) {
             task = t
             val isDone = mode == Mode.DONE || (mode == Mode.TRASH && t.completed != null)
             title.strike(isDone)
@@ -145,14 +166,9 @@ class TaskAdapter(
             sub.text = subline(t)
 
             val c = t.completed
-            val matchSnippet = if (highlightQuery.isNotEmpty() && !t.title.contains(highlightQuery, ignoreCase = true)) {
-                val matchingStep = t.steps.firstOrNull { it.text.contains(highlightQuery, ignoreCase = true) }
-                if (matchingStep != null) {
-                    highlightText("Шаг: ${matchingStep.text}", highlightQuery, Pal.ACCENT_COLOR)
-                } else if (t.note.contains(highlightQuery, ignoreCase = true)) {
-                    val snippet = extractSnippet(t.note, highlightQuery)
-                    highlightText("Заметка: $snippet", highlightQuery, Pal.ACCENT_COLOR)
-                } else null
+            val snippet = t.matchSnippet
+            val matchSnippet = if (highlightQuery.isNotEmpty() && snippet != null) {
+                highlightText(snippet, highlightQuery, Pal.ACCENT_COLOR)
             } else null
 
             if (matchSnippet != null) {
@@ -186,33 +202,29 @@ class TaskAdapter(
         }
     }
 
-    private fun subline(t: Task): CharSequence {
+    private fun subline(t: TaskListItem): CharSequence {
         val sb = SpannableStringBuilder()
         val d = t.due
         if (d != null) {
-            val overdue = d.isBefore(LocalDate.now())
+            val overdue = d.isBefore(today)
             val color = if (overdue) Pal.ACCENT_COLOR else Pal.DIM
-            appendIcon(sb, R.drawable.ic_event, color)
+            appendCachedIcon(sb, if (overdue) eventOverdueIcon else eventNormalIcon)
             val start = sb.length
             sb.append(" ").append(Fmt.date(d))
             sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        if (t.steps.isNotEmpty()) {
+        if (t.stepsTotal > 0) {
             if (sb.isNotEmpty()) sb.append("  ")
-            sb.append("${t.steps.count { it.done }}/${t.steps.size}")
+            sb.append("${t.stepsDone}/${t.stepsTotal}")
         }
-        if (t.repeat != null) {
+        if (t.hasRepeat) {
             if (sb.isNotEmpty()) sb.append("  ")
-            appendIcon(sb, R.drawable.ic_repeat, Pal.DIM)
+            appendCachedIcon(sb, repeatIcon)
         }
         return sb
     }
 
-    private fun appendIcon(sb: SpannableStringBuilder, res: Int, color: Int) {
-        val d = ctx.getDrawable(res)!!.mutate()
-        d.setTint(color)
-        val s = ctx.dp(13)
-        d.setBounds(0, 0, s, s)
+    private fun appendCachedIcon(sb: SpannableStringBuilder, d: Drawable) {
         val start = sb.length
         sb.append(" ")
         sb.setSpan(ImageSpan(d, ImageSpan.ALIGN_BOTTOM), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)

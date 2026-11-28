@@ -4,10 +4,12 @@ import android.content.Context
 import com.todomd.data.AppDatabase
 import com.todomd.data.TaskDao
 import com.todomd.data.TaskEntity
+import com.todomd.data.TaskListRow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -73,6 +75,144 @@ class Store(context: Context) {
         all(Folder.PLANNED).sortedWith(
             compareBy<Task>({ it.due ?: LocalDate.MAX }, { !it.starred }, { it.created })
         )
+
+    suspend fun plannedListItems(): List<TaskListItem> = withContext(Dispatchers.IO) {
+        dao.getPlannedList().map { it.toListItem() }
+    }
+
+    suspend fun doneListItems(sort: Int, limit: Int, offset: Int): List<TaskListItem> = withContext(Dispatchers.IO) {
+        val rows = when (sort) {
+            0 -> dao.getDoneListByDue(limit, offset)
+            1 -> dao.getDoneListByCompleted(limit, offset)
+            else -> dao.getDoneListByTitle(limit, offset)
+        }
+        rows.map { it.toListItem() }
+    }
+
+    suspend fun trashListItems(limit: Int, offset: Int): List<TaskListItem> = withContext(Dispatchers.IO) {
+        dao.getTrashList(limit, offset).map { it.toListItem() }
+    }
+
+    suspend fun searchListItems(query: String, folder: Folder): List<TaskListItem> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext emptyList()
+        val rows = dao.getSearchRows(folder)
+        val matched = ArrayList<Pair<TaskListItem, Boolean>>()
+        for (row in rows) {
+            val titleMatch = row.title.contains(q, ignoreCase = true)
+            var snippet: String? = null
+            if (!titleMatch) {
+                val matchingStep = findMatchingStep(row.stepsRaw, q)
+                if (matchingStep != null) {
+                    snippet = "Шаг: $matchingStep"
+                } else if (row.note.contains(q, ignoreCase = true)) {
+                    snippet = "Заметка: ${extractSnippet(row.note, q)}"
+                } else {
+                    continue
+                }
+            }
+            val (done, total) = countSteps(row.stepsRaw)
+            val item = TaskListItem(
+                id = row.id,
+                title = row.title,
+                due = row.due,
+                starred = row.starred,
+                completed = row.completed,
+                hasRepeat = row.hasRepeat,
+                stepsDone = done,
+                stepsTotal = total,
+                matchSnippet = snippet
+            )
+            matched.add(item to row.title.startsWith(q, ignoreCase = true))
+        }
+        val sorted = if (folder == Folder.DONE) {
+            matched.sortedWith(
+                compareBy<Pair<TaskListItem, Boolean>>(
+                    { !it.second },
+                    { !it.first.title.contains(q, ignoreCase = true) }
+                ).thenByDescending { it.first.completed ?: LocalDateTime.MIN }
+                    .thenByDescending { it.first.due ?: LocalDate.MIN }
+            )
+        } else {
+            matched.sortedWith(
+                compareBy<Pair<TaskListItem, Boolean>>(
+                    { !it.second },
+                    { !it.first.title.contains(q, ignoreCase = true) },
+                    { it.first.due ?: LocalDate.MAX },
+                    { !it.first.starred }
+                )
+            )
+        }
+        sorted.map { it.first }
+    }
+
+    private fun TaskListRow.toListItem(): TaskListItem {
+        val (done, total) = countSteps(stepsRaw)
+        return TaskListItem(
+            id = id,
+            title = title,
+            due = due,
+            starred = starred,
+            completed = completed,
+            hasRepeat = hasRepeat,
+            stepsDone = done,
+            stepsTotal = total
+        )
+    }
+
+    private fun countSteps(raw: String): Pair<Int, Int> {
+        if (raw.isBlank()) return 0 to 0
+        var done = 0
+        var total = 0
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            var nextNewline = raw.indexOf('\n', i)
+            if (nextNewline == -1) nextNewline = len
+            var start = i
+            while (start < nextNewline && raw[start] <= ' ') start++
+            var end = nextNewline
+            while (end > start && raw[end - 1] <= ' ') end--
+            if (end > start) {
+                total++
+                if (end - start >= 4 && raw[start] == '[' && raw[start + 1] == 'x' && raw[start + 2] == ']' && raw[start + 3] == ' ') {
+                    done++
+                }
+            }
+            i = nextNewline + 1
+        }
+        return done to total
+    }
+
+    private fun findMatchingStep(raw: String, query: String): String? {
+        if (raw.isBlank()) return null
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            var nextNewline = raw.indexOf('\n', i)
+            if (nextNewline == -1) nextNewline = len
+            val line = raw.substring(i, nextNewline).trim()
+            val text = when {
+                line.startsWith("[x] ") || line.startsWith("[ ] ") -> line.substring(4)
+                else -> line
+            }
+            if (text.isNotEmpty() && text.contains(query, ignoreCase = true)) {
+                return text
+            }
+            i = nextNewline + 1
+        }
+        return null
+    }
+
+    private fun extractSnippet(text: String, query: String): String {
+        val idx = text.indexOf(query, ignoreCase = true)
+        if (idx == -1) return ""
+        val start = (idx - 16).coerceAtLeast(0)
+        val end = (idx + query.length + 24).coerceAtMost(text.length)
+        val prefix = if (start > 0) "…" else ""
+        val suffix = if (end < text.length) "…" else ""
+        return prefix + text.substring(start, end).replace('\n', ' ') + suffix
+    }
 
     fun search(query: String, folder: Folder = Folder.PLANNED): List<Task> {
         val q = query.trim()
@@ -223,10 +363,8 @@ class Store(context: Context) {
     }
 
     fun trashAllDone() {
-        val doneTasks = all(Folder.DONE)
         runBlocking(Dispatchers.IO) {
-            val entities = doneTasks.map { TaskEntity.fromTask(it, Folder.TRASH) }
-            dao.insertAll(entities)
+            dao.trashAllDone()
         }
         dir(Folder.DONE).listFiles { x -> x.isFile && x.name.endsWith(".md") }?.forEach {
             moveMdFile(it, File(dir(Folder.TRASH), it.name))
