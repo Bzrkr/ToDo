@@ -28,9 +28,11 @@ class TaskAdapter(
 ) : BaseAdapter() {
 
     private var items: List<Task> = emptyList()
+    private var highlightQuery: String = ""
 
-    fun set(list: List<Task>) {
+    fun set(list: List<Task>, query: String = "") {
         items = list
+        highlightQuery = query.trim()
         notifyDataSetChanged()
     }
 
@@ -115,10 +117,15 @@ class TaskAdapter(
 
         fun bind(t: Task) {
             task = t
-            title.text = t.title
             val isDone = mode == Mode.DONE || (mode == Mode.TRASH && t.completed != null)
             title.strike(isDone)
             title.setTextColor(if (isDone) Pal.DONE else Pal.TEXT)
+
+            if (highlightQuery.isNotEmpty()) {
+                title.text = highlightText(t.title, highlightQuery, Pal.ACCENT_COLOR)
+            } else {
+                title.text = t.title
+            }
 
             when (mode) {
                 Mode.PLANNED -> {
@@ -138,7 +145,26 @@ class TaskAdapter(
             sub.text = subline(t)
 
             val c = t.completed
-            if (mode == Mode.DONE && c != null) {
+            val matchSnippet = if (highlightQuery.isNotEmpty() && !t.title.contains(highlightQuery, ignoreCase = true)) {
+                val matchingStep = t.steps.firstOrNull { it.text.contains(highlightQuery, ignoreCase = true) }
+                if (matchingStep != null) {
+                    highlightText("Шаг: ${matchingStep.text}", highlightQuery, Pal.ACCENT_COLOR)
+                } else if (t.note.contains(highlightQuery, ignoreCase = true)) {
+                    val snippet = extractSnippet(t.note, highlightQuery)
+                    highlightText("Заметка: $snippet", highlightQuery, Pal.ACCENT_COLOR)
+                } else null
+            } else null
+
+            if (matchSnippet != null) {
+                extra.visibility = View.VISIBLE
+                if (mode == Mode.DONE && c != null) {
+                    val sb = SpannableStringBuilder("Выполнено: ${Fmt.dateTime(c)} · ")
+                    sb.append(matchSnippet)
+                    extra.text = sb
+                } else {
+                    extra.text = matchSnippet
+                }
+            } else if (mode == Mode.DONE && c != null) {
                 extra.visibility = View.VISIBLE
                 extra.text = "Выполнено: " + Fmt.dateTime(c)
             } else {
@@ -190,5 +216,40 @@ class TaskAdapter(
         val start = sb.length
         sb.append(" ")
         sb.setSpan(ImageSpan(d, ImageSpan.ALIGN_BOTTOM), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    private fun highlightText(source: String, query: String, highlightColor: Int): CharSequence {
+        if (query.isEmpty() || source.isEmpty()) return source
+        val spannable = SpannableStringBuilder(source)
+        var startIndex = 0
+        val lowerSource = source.lowercase()
+        val lowerQuery = query.lowercase()
+        val queryLen = query.length
+        while (startIndex < source.length) {
+            val index = lowerSource.indexOf(lowerQuery, startIndex)
+            if (index == -1) break
+            val spanEnd = (index + queryLen).coerceAtMost(spannable.length)
+            if (index < spanEnd) {
+                spannable.setSpan(
+                    ForegroundColorSpan(highlightColor),
+                    index,
+                    spanEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            startIndex = index + queryLen
+        }
+        return spannable
+    }
+
+    private fun extractSnippet(text: String, query: String): String {
+        val lower = text.lowercase()
+        val idx = lower.indexOf(query.lowercase())
+        if (idx == -1) return text.lines().firstOrNull { it.isNotBlank() } ?: ""
+        val start = (idx - 16).coerceAtLeast(0)
+        val end = (idx + query.length + 24).coerceAtMost(text.length)
+        val prefix = if (start > 0) "…" else ""
+        val suffix = if (end < text.length) "…" else ""
+        return prefix + text.substring(start, end).replace('\n', ' ') + suffix
     }
 }

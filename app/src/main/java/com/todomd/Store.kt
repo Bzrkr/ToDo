@@ -74,6 +74,38 @@ class Store(context: Context) {
             compareBy<Task>({ it.due ?: LocalDate.MAX }, { !it.starred }, { it.created })
         )
 
+    fun search(query: String, folder: Folder = Folder.PLANNED): List<Task> {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            return if (folder == Folder.PLANNED) plannedSorted() else all(folder)
+        }
+        val tasks = all(folder)
+        val filtered = tasks.filter { t ->
+            t.title.contains(q, ignoreCase = true) ||
+                t.note.contains(q, ignoreCase = true) ||
+                t.steps.any { it.text.contains(q, ignoreCase = true) }
+        }
+        return if (folder == Folder.DONE) {
+            filtered.sortedWith(
+                compareBy<Task>(
+                    { !it.title.startsWith(q, ignoreCase = true) },
+                    { !it.title.contains(q, ignoreCase = true) }
+                ).thenByDescending { it.completed ?: LocalDateTime.MIN }
+                 .thenByDescending { it.due ?: LocalDate.MIN }
+            )
+        } else {
+            filtered.sortedWith(
+                compareBy<Task>(
+                    { !it.title.startsWith(q, ignoreCase = true) },
+                    { !it.title.contains(q, ignoreCase = true) },
+                    { it.due ?: LocalDate.MAX },
+                    { !it.starred },
+                    { it.created }
+                )
+            )
+        }
+    }
+
     fun find(id: String): Pair<Task, Folder>? =
         runBlocking(Dispatchers.IO) {
             val entity = dao.getById(id)

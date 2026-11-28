@@ -13,6 +13,11 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -111,6 +116,194 @@ fun Activity.setupSystemBars() {
         window.statusBarColor = Pal.BG
         window.navigationBarColor = Pal.BG
     } catch (_: Exception) {}
+}
+
+fun Context.showKeyboard(view: View) {
+    view.requestFocus()
+    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    val show = Runnable {
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+    if (!view.post(show)) {
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+}
+
+fun Context.hideKeyboard(view: View) {
+    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    imm?.hideSoftInputFromWindow(view.windowToken, 0)
+}
+
+class SearchableHeader(
+    val view: View,
+    private val normalRow: View,
+    private val searchRow: View,
+    private val subTitleRow: View?,
+    private val searchInput: EditText,
+    private val clearBtn: View,
+    private val onSearchOpened: (() -> Unit)?,
+    private val onSearchClosed: (() -> Unit)?
+) {
+    var isSearchOpen: Boolean = false
+        private set
+
+    val query: String
+        get() = searchInput.text.toString()
+
+    fun openSearch() {
+        if (isSearchOpen) return
+        isSearchOpen = true
+        normalRow.visibility = View.GONE
+        subTitleRow?.visibility = View.GONE
+        searchRow.visibility = View.VISIBLE
+        searchInput.requestFocus()
+        view.context.showKeyboard(searchInput)
+        onSearchOpened?.invoke()
+    }
+
+    fun closeSearch(): Boolean {
+        if (!isSearchOpen) return false
+        isSearchOpen = false
+        view.context.hideKeyboard(searchInput)
+        searchInput.text.clear()
+        searchRow.visibility = View.GONE
+        normalRow.visibility = View.VISIBLE
+        subTitleRow?.visibility = View.VISIBLE
+        onSearchClosed?.invoke()
+        return true
+    }
+
+    fun clearQuery() {
+        searchInput.text.clear()
+    }
+
+    fun setQuery(q: String) {
+        searchInput.setText(q)
+        searchInput.setSelection(q.length)
+    }
+}
+
+fun Activity.searchableHeader(
+    title: String,
+    color: Int,
+    back: Boolean = false,
+    hint: String = "Поиск по задачам",
+    onSearchOpen: (() -> Unit)? = null,
+    onSearchClose: (() -> Unit)? = null,
+    onQueryChange: ((String) -> Unit)? = null,
+    menu: ((View) -> Unit)? = null
+): SearchableHeader {
+    setupSystemBars()
+    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    val normalTop = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(6), dp(8), dp(4))
+    }
+    if (back) {
+        normalTop.addView(icon(R.drawable.ic_back, Pal.TEXT) { finish() })
+        normalTop.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+    } else {
+        val t = label(title, 28f, color, true).apply { setPadding(dp(20), dp(16), dp(8), dp(10)) }
+        normalTop.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+    }
+
+    var subTitleView: View? = null
+    if (back) {
+        subTitleView = label(title, 28f, color, true).apply { setPadding(dp(20), dp(4), dp(20), dp(12)) }
+    }
+
+    val searchTop = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        visibility = View.GONE
+    }
+
+    val searchEdit = EditText(this).apply {
+        this.hint = hint
+        setTextColor(Pal.TEXT)
+        setHintTextColor(Pal.SYNTAX)
+        textSize = 15.5f
+        background = null
+        setSingleLine(true)
+        imeOptions = EditorInfo.IME_ACTION_SEARCH
+        setPadding(dp(8), 0, dp(8), 0)
+    }
+
+    val clearBtn = icon(R.drawable.ic_close, Pal.DIM, box = 36, pad = 8) {
+        searchEdit.text.clear()
+        searchEdit.requestFocus()
+        showKeyboard(searchEdit)
+    }.apply {
+        visibility = View.GONE
+    }
+
+    val searchBox = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 10)
+        setPadding(dp(8), 0, dp(4), 0)
+    }
+    val searchIconInside = ImageView(this).apply {
+        setImageResource(R.drawable.ic_search)
+        setColorFilter(Pal.SYNTAX)
+        layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+            setMargins(dp(4), 0, 0, 0)
+        }
+    }
+    searchBox.addView(searchIconInside)
+    searchBox.addView(searchEdit, LinearLayout.LayoutParams(0, MATCH, 1f))
+    searchBox.addView(clearBtn)
+
+    lateinit var headerObj: SearchableHeader
+    val backFromSearch = icon(R.drawable.ic_back, Pal.TEXT) {
+        headerObj.closeSearch()
+    }
+    searchTop.addView(backFromSearch)
+    searchTop.addView(searchBox, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+        marginEnd = dp(8)
+    })
+
+    headerObj = SearchableHeader(
+        view = col,
+        normalRow = normalTop,
+        searchRow = searchTop,
+        subTitleRow = subTitleView,
+        searchInput = searchEdit,
+        clearBtn = clearBtn,
+        onSearchOpened = onSearchOpen,
+        onSearchClosed = onSearchClose
+    )
+
+    val searchBtn = icon(R.drawable.ic_search, Pal.DIM) {
+        headerObj.openSearch()
+    }
+    normalTop.addView(searchBtn)
+    if (menu != null) normalTop.addView(icon(R.drawable.ic_more, Pal.DIM) { v -> menu(v) })
+
+    col.addView(normalTop)
+    if (subTitleView != null) col.addView(subTitleView)
+    col.addView(searchTop)
+    col.addView(divider())
+
+    searchEdit.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+            val hasText = !s.isNullOrEmpty()
+            clearBtn.visibility = if (hasText) View.VISIBLE else View.GONE
+            onQueryChange?.invoke(s?.toString().orEmpty())
+        }
+        override fun afterTextChanged(s: Editable?) {}
+    })
+
+    searchEdit.setOnEditorActionListener { _, actionId, _ ->
+        if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+            hideKeyboard(searchEdit)
+            true
+        } else false
+    }
+
+    return headerObj
 }
 
 fun Activity.header(title: String, color: Int, back: Boolean, menu: ((View) -> Unit)? = null): View {

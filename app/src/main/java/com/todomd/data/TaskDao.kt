@@ -42,6 +42,9 @@ interface TaskDao {
     @Query("UPDATE tasks SET starred = NOT starred, updatedAt = :now WHERE id = :id")
     suspend fun toggleStar(id: String, now: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM tasks WHERE folder = :folder AND (title LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR stepsRaw LIKE '%' || :query || '%')")
+    suspend fun searchByFolder(folder: Folder, query: String): List<TaskEntity>
+
     @Query("UPDATE tasks SET folder = :newFolder, completed = :completed, updatedAt = :now WHERE id = :id")
     suspend fun updateFolder(
         id: String,

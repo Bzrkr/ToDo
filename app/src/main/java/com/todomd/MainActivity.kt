@@ -18,6 +18,14 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Главный экран «Запланировано»: список + быстрый ввод внизу. */
 class MainActivity : Activity() {
@@ -26,6 +34,11 @@ class MainActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var undoBar: LinearLayout
     private lateinit var undoText: TextView
+    private lateinit var barContainer: LinearLayout
+    private lateinit var emptyView: TextView
+    private lateinit var searchHeader: SearchableHeader
+    private var searchJob: Job? = null
+    private val searchScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var undoId: String? = null
     private val hideUndo = Runnable { undoBar.visibility = View.GONE }
 
@@ -46,21 +59,39 @@ class MainActivity : Activity() {
             setBackgroundColor(Pal.BG)
             fitsSystemWindows = true
         }
-        root.addView(header("Запланировано", Pal.TEXT, false) { v -> showMenu(v) })
+
+        searchHeader = searchableHeader(
+            title = "Запланировано",
+            color = Pal.TEXT,
+            hint = "Поиск по задачам",
+            onSearchOpen = {
+                barContainer.visibility = View.GONE
+                undoBar.visibility = View.GONE
+                emptyView.text = "Ничего не найдено"
+            },
+            onSearchClose = {
+                barContainer.visibility = View.VISIBLE
+                emptyView.text = "Все дела завершены.\nВремя чистого листа."
+                reload()
+            },
+            onQueryChange = { q -> performSearch(q) },
+            menu = { v -> showMenu(v) }
+        )
+        root.addView(searchHeader.view)
 
         val list = ListView(this).apply {
             divider = null
             selector = ColorDrawable(Color.TRANSPARENT)
             adapter = this@MainActivity.adapter
         }
-        val empty = label("Все дела завершены.\nВремя чистого листа.", 15f, Pal.SYNTAX).apply {
+        emptyView = label("Все дела завершены.\nВремя чистого листа.", 15f, Pal.SYNTAX).apply {
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.25f)
         }
-        list.emptyView = empty
+        list.emptyView = emptyView
         val frame = FrameLayout(this)
         frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
-        frame.addView(empty, FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         undoText = label("Задача завершена", 14f, Pal.TEXT)
@@ -98,7 +129,7 @@ class MainActivity : Activity() {
                 } else false
             }
         }
-        val barContainer = LinearLayout(this).apply {
+        barContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Pal.BG)
             setPadding(dp(16), dp(4), dp(16), dp(20))
@@ -129,6 +160,13 @@ class MainActivity : Activity() {
                 undoBar.postDelayed(hideUndo, 6000)
             }
             b.getString("input_text")?.let { input.setText(it) }
+            if (b.getBoolean("search_open", false)) {
+                searchHeader.openSearch()
+                val q = b.getString("search_query", "")
+                if (q.isNotEmpty()) {
+                    searchHeader.setQuery(q)
+                }
+            }
         }
     }
 
@@ -138,6 +176,10 @@ class MainActivity : Activity() {
         outState.putString("undo_text", undoText.text.toString())
         outState.putBoolean("undo_visible", undoBar.visibility == View.VISIBLE)
         outState.putString("input_text", input.text.toString())
+        if (::searchHeader.isInitialized) {
+            outState.putBoolean("search_open", searchHeader.isSearchOpen)
+            outState.putString("search_query", searchHeader.query)
+        }
     }
 
     override fun onResume() {
@@ -146,7 +188,40 @@ class MainActivity : Activity() {
     }
 
     private fun reload() {
-        adapter.set(store.plannedSorted())
+        if (::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()) {
+            performSearch(searchHeader.query, debounce = false)
+        } else {
+            adapter.set(store.plannedSorted(), "")
+        }
+    }
+
+    private fun performSearch(query: String, debounce: Boolean = true) {
+        searchJob?.cancel()
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            emptyView.text = "Все дела завершены.\nВремя чистого листа."
+            adapter.set(store.plannedSorted(), "")
+            return
+        }
+        emptyView.text = "Ничего не найдено"
+        searchJob = searchScope.launch {
+            if (debounce) delay(180)
+            val results = withContext(Dispatchers.Default) {
+                store.search(cleanQuery, Folder.PLANNED)
+            }
+            adapter.set(results, cleanQuery)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::searchHeader.isInitialized && searchHeader.closeSearch()) return
+        super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        searchScope.cancel()
     }
 
     private fun addTask() {
