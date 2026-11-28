@@ -13,6 +13,7 @@ data class TaskListRow(
     val id: String,
     val title: String,
     val due: LocalDate?,
+    val remindAt: LocalDateTime?,
     val starred: Boolean,
     val completed: LocalDateTime?,
     val hasRepeat: Boolean,
@@ -23,6 +24,7 @@ data class TaskSearchRow(
     val id: String,
     val title: String,
     val due: LocalDate?,
+    val remindAt: LocalDateTime?,
     val starred: Boolean,
     val completed: LocalDateTime?,
     val hasRepeat: Boolean,
@@ -45,14 +47,14 @@ interface TaskDao {
     suspend fun getByFolder(folder: Folder): List<TaskEntity>
 
     @Query(
-        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+        "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
             "FROM tasks WHERE folder = 'PLANNED' " +
             "ORDER BY (due IS NULL) ASC, due ASC, starred DESC, created ASC"
     )
     suspend fun getPlannedList(): List<TaskListRow>
 
     @Query(
-        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+        "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
             "FROM tasks WHERE folder = 'PLANNED' " +
             "ORDER BY (due IS NULL) ASC, due ASC, starred DESC, created ASC " +
             "LIMIT :limit"
@@ -60,7 +62,7 @@ interface TaskDao {
     suspend fun getPlannedListLimited(limit: Int): List<TaskListRow>
 
     @Query(
-        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+        "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
             "FROM tasks WHERE folder = 'DONE' " +
             "ORDER BY (due IS NULL) ASC, due DESC, (completed IS NULL) ASC, completed DESC " +
             "LIMIT :limit OFFSET :offset"
@@ -68,7 +70,7 @@ interface TaskDao {
     suspend fun getDoneListByDue(limit: Int, offset: Int): List<TaskListRow>
 
     @Query(
-        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+        "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
             "FROM tasks WHERE folder = 'DONE' " +
             "ORDER BY (completed IS NULL) ASC, completed DESC " +
             "LIMIT :limit OFFSET :offset"
@@ -76,7 +78,7 @@ interface TaskDao {
     suspend fun getDoneListByCompleted(limit: Int, offset: Int): List<TaskListRow>
 
     @Query(
-        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+        "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
             "FROM tasks WHERE folder = 'DONE' " +
             "ORDER BY title COLLATE LOCALIZED ASC " +
             "LIMIT :limit OFFSET :offset"
@@ -84,7 +86,7 @@ interface TaskDao {
     suspend fun getDoneListByTitle(limit: Int, offset: Int): List<TaskListRow>
 
     @Query(
-        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+        "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
             "FROM tasks WHERE folder = 'TRASH' " +
             "ORDER BY title COLLATE LOCALIZED ASC " +
             "LIMIT :limit OFFSET :offset"
@@ -92,10 +94,13 @@ interface TaskDao {
     suspend fun getTrashList(limit: Int, offset: Int): List<TaskListRow>
 
     @Query(
-        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw, note " +
+        "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw, note " +
             "FROM tasks WHERE folder = :folder"
     )
     suspend fun getSearchRows(folder: Folder): List<TaskSearchRow>
+
+    @Query("SELECT * FROM tasks WHERE folder = 'PLANNED' AND remindAt IS NOT NULL")
+    suspend fun getPlannedWithReminder(): List<TaskEntity>
 
     @Query("UPDATE tasks SET folder = 'TRASH', updatedAt = :now WHERE folder = 'DONE'")
     suspend fun trashAllDone(now: Long = System.currentTimeMillis())

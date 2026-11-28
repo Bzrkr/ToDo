@@ -17,6 +17,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 enum class Mode { PLANNED, DONE, TRASH }
 
@@ -34,6 +35,8 @@ class TaskAdapter(
 
     private val eventNormalIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_event, Pal.DIM) }
     private val eventOverdueIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_event, Pal.ACCENT_COLOR) }
+    private val alarmNormalIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_alarm, Pal.DIM) }
+    private val alarmOverdueIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_alarm, Pal.ACCENT_COLOR) }
     private val repeatIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_repeat, Pal.DIM) }
 
     private fun createSmallIcon(res: Int, color: Int): Drawable {
@@ -217,6 +220,16 @@ class TaskAdapter(
         if (t.stepsTotal > 0) {
             if (sb.isNotEmpty()) sb.append("  ")
             sb.append("${t.stepsDone}/${t.stepsTotal}")
+        }
+        val rem = t.remindAt
+        if (rem != null && mode != Mode.DONE) {
+            if (sb.isNotEmpty()) sb.append("  ")
+            val overdue = mode == Mode.PLANNED && rem.isBefore(LocalDateTime.now())
+            val color = if (overdue) Pal.ACCENT_COLOR else Pal.DIM
+            appendCachedIcon(sb, if (overdue) alarmOverdueIcon else alarmNormalIcon)
+            val start = sb.length
+            sb.append(" ").append(Fmt.reminderShort(rem))
+            sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         if (t.hasRepeat && mode != Mode.DONE) {
             if (sb.isNotEmpty()) sb.append("  ")

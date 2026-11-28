@@ -1,8 +1,12 @@
 package com.todomd
 
+import android.Manifest
 import android.app.Activity
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -15,7 +19,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 
 /** Экран задачи: название, подзадачи, срок (календарь), повтор, заметка, время создания/выполнения. */
 class TaskActivity : Activity() {
@@ -32,6 +39,8 @@ class TaskActivity : Activity() {
     private lateinit var stepsBox: LinearLayout
     private lateinit var dueText: TextView
     private lateinit var dueClear: ImageView
+    private lateinit var remindText: TextView
+    private lateinit var remindClear: ImageView
     private lateinit var repText: TextView
     private lateinit var repClear: ImageView
     private val stepViews = mutableListOf<Pair<Step, EditText>>()
@@ -54,6 +63,14 @@ class TaskActivity : Activity() {
         savedInstanceState?.let { bundle ->
             bundle.getString("draft_title")?.let { task.title = it }
             bundle.getString("draft_note")?.let { task.note = it }
+            if (found == null) {
+                bundle.getString("draft_due")?.let {
+                    task.due = runCatching { LocalDate.parse(it) }.getOrNull()
+                }
+                bundle.getString("draft_remind")?.let {
+                    task.remindAt = runCatching { LocalDateTime.parse(it) }.getOrNull()
+                }
+            }
             saved = bundle.getBoolean("saved", saved)
             val stepsText = bundle.getStringArrayList("steps_text")
             val stepsDone = bundle.getBooleanArray("steps_done")
@@ -147,6 +164,17 @@ class TaskActivity : Activity() {
         })
         content.addView(divider())
 
+        // напоминание
+        remindText = label("", 16f, Pal.DIM)
+        remindClear = icon(R.drawable.ic_close, Pal.DIM) {
+            task.remindAt = null
+            refresh()
+        }
+        content.addView(line(R.drawable.ic_alarm, remindText, remindClear).apply {
+            setOnClickListener { pickRemind() }
+        })
+        content.addView(divider())
+
         // повтор
         repText = label("", 16f, Pal.DIM)
         repClear = icon(R.drawable.ic_close, Pal.DIM) {
@@ -229,6 +257,11 @@ class TaskActivity : Activity() {
         dueText.setTextColor(if (d != null) Pal.ACCENT_COLOR else Pal.DIM)
         dueClear.visibility = if (d != null) View.VISIBLE else View.GONE
 
+        val rem = task.remindAt
+        remindText.text = if (rem != null) "Напомнить: " + Fmt.reminder(rem) else "Напомнить"
+        remindText.setTextColor(if (rem != null) Pal.ACCENT_COLOR else Pal.DIM)
+        remindClear.visibility = if (rem != null) View.VISIBLE else View.GONE
+
         val r = task.repeat
         repText.text = if (r != null) Fmt.repeat(r) else "Повтор"
         repText.setTextColor(if (r != null) Pal.ACCENT_COLOR else Pal.DIM)
@@ -245,6 +278,52 @@ class TaskActivity : Activity() {
             },
             d.year, d.monthValue - 1, d.dayOfMonth
         ).show()
+    }
+
+    private fun pickRemind() {
+        val baseDate = task.remindAt?.toLocalDate() ?: task.due ?: LocalDate.now()
+        val baseTime = task.remindAt?.toLocalTime() ?: LocalTime.now().plusHours(1).withMinute(0)
+        DatePickerDialog(
+            this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
+            { _, y, m, day ->
+                val pickedDate = LocalDate.of(y, m + 1, day)
+                TimePickerDialog(
+                    this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                    { _, hour, minute ->
+                        task.remindAt = LocalDateTime.of(pickedDate, LocalTime.of(hour, minute))
+                        refresh()
+                        ensureNotificationPermission()
+                    },
+                    baseTime.hour, baseTime.minute, true
+                ).show()
+            },
+            baseDate.year, baseDate.monthValue - 1, baseDate.dayOfMonth
+        ).show()
+    }
+
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101 &&
+            grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(
+                this,
+                "Разрешите уведомления в настройках, чтобы получать напоминания",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     // ---------- подзадачи ----------
@@ -329,6 +408,8 @@ class TaskActivity : Activity() {
         outState.putString("task_id", task.id)
         outState.putString("draft_title", titleEdit.text.toString())
         outState.putString("draft_note", noteEdit.text.toString())
+        task.due?.let { outState.putString("draft_due", it.toString()) }
+        task.remindAt?.let { outState.putString("draft_remind", it.toString()) }
         outState.putBoolean("saved", saved)
         outState.putStringArrayList("steps_text", ArrayList(task.steps.map { it.text }))
         outState.putBooleanArray("steps_done", task.steps.map { it.done }.toBooleanArray())

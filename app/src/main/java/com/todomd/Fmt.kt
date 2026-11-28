@@ -13,6 +13,7 @@ object Fmt {
     private val plainLong = DateTimeFormatter.ofPattern("d MMM yyyy", ru)
     private val dt = DateTimeFormatter.ofPattern("d MMM, HH:mm", ru)
     private val dtLong = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", ru)
+    private val timeFmt = DateTimeFormatter.ofPattern("HH:mm", ru)
     private val createdFmt = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", ru)
     private val dayNames = arrayOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
 
@@ -35,6 +36,14 @@ object Fmt {
     /** «28 нояб., 11:02» */
     fun dateTime(t: LocalDateTime): String =
         (if (t.year == LocalDateTime.now().year) dt else dtLong).format(t)
+
+    fun reminder(t: LocalDateTime): String = "${dueWord(t.toLocalDate())}, ${timeFmt.format(t)}"
+
+    fun reminderShort(t: LocalDateTime): String {
+        val d = t.toLocalDate()
+        val today = LocalDate.now()
+        return if (d == today) timeFmt.format(t) else "${dueWord(d)}, ${timeFmt.format(t)}"
+    }
 
     fun created(t: LocalDateTime): String = createdFmt.format(t)
 

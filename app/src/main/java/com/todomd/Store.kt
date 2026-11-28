@@ -6,6 +6,7 @@ import com.todomd.data.TabCounts
 import com.todomd.data.TaskDao
 import com.todomd.data.TaskEntity
 import com.todomd.data.TaskListRow
+import com.todomd.reminder.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -139,6 +140,7 @@ class Store(context: Context) {
                 id = row.id,
                 title = row.title,
                 due = row.due,
+                remindAt = row.remindAt,
                 starred = row.starred,
                 completed = row.completed,
                 hasRepeat = row.hasRepeat,
@@ -175,6 +177,7 @@ class Store(context: Context) {
             id = id,
             title = title,
             due = due,
+            remindAt = remindAt,
             starred = starred,
             completed = completed,
             hasRepeat = hasRepeat,
@@ -319,6 +322,11 @@ class Store(context: Context) {
             dao.insertOrUpdate(TaskEntity.fromTask(t, f))
         }
         writeMdFile(t, f)
+        if (f == Folder.PLANNED && t.remindAt != null) {
+            ReminderScheduler.schedule(app, t)
+        } else {
+            ReminderScheduler.cancel(app, t.id)
+        }
         changed()
     }
 
@@ -347,8 +355,10 @@ class Store(context: Context) {
         }
         writeMdFile(t, Folder.DONE)
         deleteMdFile(Folder.PLANNED, id)
+        ReminderScheduler.cancel(app, id)
         if (next != null) {
             writeMdFile(next, Folder.PLANNED)
+            if (next.remindAt != null) ReminderScheduler.schedule(app, next)
         }
         changed()
         return t
@@ -358,15 +368,18 @@ class Store(context: Context) {
         val (t, f) = find(id) ?: return null
         if (f != Folder.DONE) return null
         t.completed = null
+        val generatedIds = all(Folder.PLANNED).filter { it.from == id }.map { it.id }
         runBlocking(Dispatchers.IO) {
             dao.insertOrUpdate(TaskEntity.fromTask(t, Folder.PLANNED))
             dao.deleteGeneratedRepeat(id)
         }
         writeMdFile(t, Folder.PLANNED)
         deleteMdFile(Folder.DONE, id)
-        for (n in all(Folder.PLANNED)) {
-            if (n.from == id) deleteMdFile(Folder.PLANNED, n.id)
+        for (genId in generatedIds) {
+            deleteMdFile(Folder.PLANNED, genId)
+            ReminderScheduler.cancel(app, genId)
         }
+        if (t.remindAt != null) ReminderScheduler.schedule(app, t)
         changed()
         return t
     }
@@ -380,6 +393,7 @@ class Store(context: Context) {
             val s = file(folder, id)
             if (s.exists()) moveMdFile(s, file(Folder.TRASH, id))
         }
+        ReminderScheduler.cancel(app, id)
         changed()
     }
 
@@ -402,6 +416,9 @@ class Store(context: Context) {
         }
         val s = file(Folder.TRASH, id)
         if (s.exists()) moveMdFile(s, file(targetFolder, id))
+        if (targetFolder == Folder.PLANNED && t.remindAt != null) {
+            ReminderScheduler.schedule(app, t)
+        }
         changed()
     }
 
@@ -410,6 +427,7 @@ class Store(context: Context) {
             dao.deleteById(id)
         }
         deleteMdFile(Folder.TRASH, id)
+        ReminderScheduler.cancel(app, id)
     }
 
     fun emptyTrash() {

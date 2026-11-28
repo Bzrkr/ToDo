@@ -62,6 +62,7 @@ class Task(
     val id: String,
     var title: String,
     var due: LocalDate? = null,
+    var remindAt: LocalDateTime? = null,
     var starred: Boolean = false,
     var repeat: Repeat? = null,
     var created: LocalDateTime = LocalDateTime.now(),
@@ -78,10 +79,12 @@ class Task(
         val nr = r.copy()
         val c = nr.count
         if (c != null) nr.count = c - 1
+        val nextRemind = remindAt?.let { LocalDateTime.of(nd, it.toLocalTime()) }
         return Task(
             id = newId(),
             title = title,
             due = nd,
+            remindAt = nextRemind,
             starred = starred,
             repeat = nr,
             from = id,
@@ -100,6 +103,7 @@ data class TaskListItem(
     val id: String,
     val title: String,
     val due: LocalDate? = null,
+    val remindAt: LocalDateTime? = null,
     val starred: Boolean = false,
     val completed: LocalDateTime? = null,
     val hasRepeat: Boolean = false,
