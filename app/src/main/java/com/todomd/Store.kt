@@ -1,20 +1,24 @@
 package com.todomd
 
 import android.content.Context
+import com.todomd.data.AppDatabase
+import com.todomd.data.TaskDao
+import com.todomd.data.TaskEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 
 enum class Folder { PLANNED, DONE, TRASH }
 
-/**
- * Хранилище = три папки с .md-файлами (по одному файлу на задачу):
- *   ЗапланированоToDo / ЗавершеноToDo / КорзинаTodo
- * Расположение: <внешняя папка приложения>/ (Android/data/com.todomd/files),
- * без запроса каких-либо разрешений.
- */
 class Store(context: Context) {
     private val app: Context = context.applicationContext
+    private val db: AppDatabase = AppDatabase.get(app)
+    val dao: TaskDao = db.taskDao()
+
     private val root: File = app.getExternalFilesDir(null) ?: app.filesDir
     private val dirs = mapOf(
         Folder.PLANNED to File(root, "ЗапланированоToDo"),
@@ -22,42 +26,70 @@ class Store(context: Context) {
         Folder.TRASH to File(root, "КорзинаTodo")
     )
 
+    companion object {
+        @Volatile
+        private var migrated = false
+    }
+
     init {
         dirs.values.forEach { it.mkdirs() }
+        migrateFromFilesIfNeeded()
     }
 
     fun dir(f: Folder): File = dirs.getValue(f)
     private fun file(f: Folder, id: String) = File(dir(f), "$id.md")
-    fun exists(id: String, f: Folder) = file(f, id).exists()
+    fun exists(id: String, f: Folder): Boolean =
+        runBlocking(Dispatchers.IO) {
+            dao.getById(id)?.folder == f
+        }
 
-    // ---------- чтение ----------
+    private fun migrateFromFilesIfNeeded() {
+        if (migrated) return
+        runBlocking(Dispatchers.IO) {
+            if (dao.count() == 0) {
+                val entities = mutableListOf<TaskEntity>()
+                for ((folder, dir) in dirs) {
+                    val files = dir.listFiles { x -> x.isFile && x.name.endsWith(".md") } ?: continue
+                    for (file in files) {
+                        val id = file.name.removeSuffix(".md")
+                        val task = runCatching { Md.parse(id, file.readText()) }.getOrNull() ?: continue
+                        entities.add(TaskEntity.fromTask(task, folder))
+                    }
+                }
+                if (entities.isNotEmpty()) {
+                    dao.insertAll(entities)
+                }
+            }
+            migrated = true
+        }
+    }
 
     fun all(f: Folder): List<Task> =
-        dir(f).listFiles { x -> x.isFile && x.name.endsWith(".md") }
-            ?.mapNotNull { x ->
-                runCatching { Md.parse(x.name.removeSuffix(".md"), x.readText()) }.getOrNull()
-            } ?: emptyList()
+        runBlocking(Dispatchers.IO) {
+            dao.getByFolder(f).map { it.toTask() }
+        }
 
-    /** Запланированные: по сроку (без срока — в конце), затем избранные, затем по созданию. */
     fun plannedSorted(): List<Task> =
         all(Folder.PLANNED).sortedWith(
             compareBy<Task>({ it.due ?: LocalDate.MAX }, { !it.starred }, { it.created })
         )
 
-    fun find(id: String): Pair<Task, Folder>? {
-        for (f in Folder.values()) {
-            val x = file(f, id)
-            if (x.exists()) {
-                val t = runCatching { Md.parse(id, x.readText()) }.getOrNull() ?: return null
-                return t to f
+    fun find(id: String): Pair<Task, Folder>? =
+        runBlocking(Dispatchers.IO) {
+            val entity = dao.getById(id)
+            if (entity != null) return@runBlocking entity.toTask() to entity.folder
+            for (f in Folder.values()) {
+                val x = file(f, id)
+                if (x.exists()) {
+                    val t = runCatching { Md.parse(id, x.readText()) }.getOrNull() ?: continue
+                    dao.insertOrUpdate(TaskEntity.fromTask(t, f))
+                    return@runBlocking t to f
+                }
             }
+            null
         }
-        return null
-    }
 
-    // ---------- запись ----------
-
-    private fun write(t: Task, f: Folder) {
+    private fun writeMdFile(t: Task, f: Folder) {
         val target = file(f, t.id)
         val tmp = File(dir(f), t.id + ".tmp")
         tmp.writeText(Md.write(t))
@@ -67,17 +99,33 @@ class Store(context: Context) {
         }
     }
 
-    private fun moveFile(from: File, to: File) {
+    private fun moveMdFile(from: File, to: File) {
         if (!from.renameTo(to)) {
             from.copyTo(to, overwrite = true)
             from.delete()
         }
     }
 
-    private fun changed() = TodoWidget.refresh(app)
+    private fun deleteMdFile(f: Folder, id: String) {
+        file(f, id).delete()
+    }
+
+    private fun changed() {
+        TodoWidget.refresh(app)
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                androidx.glance.appwidget.GlanceAppWidgetManager(app)
+                    .getGlanceIds(com.todomd.glance.TodoGlanceWidget::class.java)
+                    .forEach { com.todomd.glance.TodoGlanceWidget().update(app, it) }
+            }
+        }
+    }
 
     fun save(t: Task, f: Folder) {
-        write(t, f)
+        runBlocking(Dispatchers.IO) {
+            dao.insertOrUpdate(TaskEntity.fromTask(t, f))
+        }
+        writeMdFile(t, f)
         changed()
     }
 
@@ -93,68 +141,90 @@ class Store(context: Context) {
         save(t, f)
     }
 
-    /**
-     * Запланировано -> Завершено. Название зачёркивается, пишется время выполнения.
-     * Если у задачи есть повтор — сразу создаётся следующая в «Запланировано».
-     */
     fun complete(id: String): Task? {
-        val src = file(Folder.PLANNED, id)
-        if (!src.exists()) return null
-        val t = Md.parse(id, src.readText())
+        val (t, f) = find(id) ?: return null
+        if (f != Folder.PLANNED) return null
         t.completed = LocalDateTime.now()
         val next = t.next(LocalDate.now())
-        write(t, Folder.DONE)
-        src.delete()
-        if (next != null) write(next, Folder.PLANNED)
-        changed()
-        return t
-    }
-
-    /** Завершено -> Запланировано (случайное нажатие). Автосозданный повтор удаляется. */
-    fun restore(id: String): Task? {
-        val src = file(Folder.DONE, id)
-        if (!src.exists()) return null
-        val t = Md.parse(id, src.readText())
-        t.completed = null
-        write(t, Folder.PLANNED)
-        src.delete()
-        for (n in all(Folder.PLANNED)) {
-            if (n.from == id) file(Folder.PLANNED, n.id).delete()
+        runBlocking(Dispatchers.IO) {
+            dao.insertOrUpdate(TaskEntity.fromTask(t, Folder.DONE))
+            if (next != null) {
+                dao.insertOrUpdate(TaskEntity.fromTask(next, Folder.PLANNED))
+            }
+        }
+        writeMdFile(t, Folder.DONE)
+        deleteMdFile(Folder.PLANNED, id)
+        if (next != null) {
+            writeMdFile(next, Folder.PLANNED)
         }
         changed()
         return t
     }
 
-    /** Удаление = перенос файла в КорзинаTodo. */
+    fun restore(id: String): Task? {
+        val (t, f) = find(id) ?: return null
+        if (f != Folder.DONE) return null
+        t.completed = null
+        runBlocking(Dispatchers.IO) {
+            dao.insertOrUpdate(TaskEntity.fromTask(t, Folder.PLANNED))
+            dao.deleteGeneratedRepeat(id)
+        }
+        writeMdFile(t, Folder.PLANNED)
+        deleteMdFile(Folder.DONE, id)
+        for (n in all(Folder.PLANNED)) {
+            if (n.from == id) deleteMdFile(Folder.PLANNED, n.id)
+        }
+        changed()
+        return t
+    }
+
     fun trash(id: String) {
-        for (f in listOf(Folder.PLANNED, Folder.DONE)) {
-            val s = file(f, id)
-            if (s.exists()) moveFile(s, file(Folder.TRASH, id))
+        val (t, _) = find(id) ?: return
+        runBlocking(Dispatchers.IO) {
+            dao.insertOrUpdate(TaskEntity.fromTask(t, Folder.TRASH))
+        }
+        for (folder in listOf(Folder.PLANNED, Folder.DONE)) {
+            val s = file(folder, id)
+            if (s.exists()) moveMdFile(s, file(Folder.TRASH, id))
         }
         changed()
     }
 
     fun trashAllDone() {
+        val doneTasks = all(Folder.DONE)
+        runBlocking(Dispatchers.IO) {
+            val entities = doneTasks.map { TaskEntity.fromTask(it, Folder.TRASH) }
+            dao.insertAll(entities)
+        }
         dir(Folder.DONE).listFiles { x -> x.isFile && x.name.endsWith(".md") }?.forEach {
-            moveFile(it, File(dir(Folder.TRASH), it.name))
+            moveMdFile(it, File(dir(Folder.TRASH), it.name))
         }
         changed()
     }
 
-    /** Из корзины: завершённые — обратно в «Завершено», остальные — в «Запланировано». */
     fun untrash(id: String) {
+        val (t, f) = find(id) ?: return
+        if (f != Folder.TRASH) return
+        val targetFolder = if (t.completed != null) Folder.DONE else Folder.PLANNED
+        runBlocking(Dispatchers.IO) {
+            dao.insertOrUpdate(TaskEntity.fromTask(t, targetFolder))
+        }
         val s = file(Folder.TRASH, id)
-        if (!s.exists()) return
-        val t = Md.parse(id, s.readText())
-        moveFile(s, file(if (t.completed != null) Folder.DONE else Folder.PLANNED, id))
+        if (s.exists()) moveMdFile(s, file(targetFolder, id))
         changed()
     }
 
     fun deleteForever(id: String) {
-        file(Folder.TRASH, id).delete()
+        runBlocking(Dispatchers.IO) {
+            dao.deleteById(id)
+        }
+        deleteMdFile(Folder.TRASH, id)
     }
 
     fun emptyTrash() {
+        runBlocking(Dispatchers.IO) {
+            dao.deleteByFolder(Folder.TRASH)
+        }
         dir(Folder.TRASH).listFiles()?.forEach { it.delete() }
     }
 }

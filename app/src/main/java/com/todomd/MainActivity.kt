@@ -172,10 +172,12 @@ class MainActivity : Activity() {
         val pm = PopupMenu(this, anchor)
         pm.menu.add(0, 1, 0, "Завершённые")
         pm.menu.add(0, 2, 1, "Корзина")
+        pm.menu.add(0, 3, 2, "Синхронизация и бэкап")
         pm.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> startActivity(Intent(this, CompletedActivity::class.java))
                 2 -> startActivity(Intent(this, TrashActivity::class.java))
+                3 -> startActivity(Intent(this, SyncActivity::class.java))
             }
             true
         }

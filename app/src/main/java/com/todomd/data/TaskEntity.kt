@@ -1,0 +1,101 @@
+package com.todomd.data
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import com.todomd.Folder
+import com.todomd.RUnit
+import com.todomd.Repeat
+import com.todomd.Step
+import com.todomd.Task
+import java.time.LocalDate
+import java.time.LocalDateTime
+
+@Entity(
+    tableName = "tasks",
+    indices = [Index(value = ["folder"]), Index(value = ["fromId"])]
+)
+data class TaskEntity(
+    @PrimaryKey val id: String,
+    val folder: Folder,
+    val title: String,
+    val due: LocalDate? = null,
+    val starred: Boolean = false,
+    val repeatUnit: RUnit? = null,
+    val repeatInterval: Int = 1,
+    val repeatDays: Set<Int> = emptySet(),
+    val repeatUntil: LocalDate? = null,
+    val repeatCount: Int? = null,
+    val created: LocalDateTime = LocalDateTime.now(),
+    val completed: LocalDateTime? = null,
+    val fromId: String? = null,
+    val stepsRaw: String = "",
+    val note: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    fun toTask(): Task {
+        val repeat = repeatUnit?.let { u ->
+            Repeat(
+                unit = u,
+                interval = repeatInterval,
+                days = repeatDays,
+                until = repeatUntil,
+                count = repeatCount
+            )
+        }
+        val steps = parseSteps(stepsRaw)
+        return Task(
+            id = id,
+            title = title,
+            due = due,
+            starred = starred,
+            repeat = repeat,
+            created = created,
+            completed = completed,
+            from = fromId,
+            steps = steps,
+            note = note
+        )
+    }
+
+    companion object {
+        fun fromTask(task: Task, folder: Folder): TaskEntity {
+            val r = task.repeat
+            return TaskEntity(
+                id = task.id,
+                folder = folder,
+                title = task.title,
+                due = task.due,
+                starred = task.starred,
+                repeatUnit = r?.unit,
+                repeatInterval = r?.interval ?: 1,
+                repeatDays = r?.days ?: emptySet(),
+                repeatUntil = r?.until,
+                repeatCount = r?.count,
+                created = task.created,
+                completed = task.completed,
+                fromId = task.from,
+                stepsRaw = formatSteps(task.steps),
+                note = task.note,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        fun formatSteps(steps: List<Step>): String =
+            steps.filter { it.text.isNotBlank() }
+                .joinToString("\n") { (if (it.done) "[x] " else "[ ] ") + it.text.replace("\n", " ") }
+
+        fun parseSteps(raw: String): MutableList<Step> {
+            if (raw.isBlank()) return mutableListOf()
+            return raw.lines().mapNotNull { line ->
+                val l = line.trim()
+                when {
+                    l.startsWith("[x] ") -> Step(l.substring(4), true)
+                    l.startsWith("[ ] ") -> Step(l.substring(4), false)
+                    l.isNotEmpty() -> Step(l, false)
+                    else -> null
+                }
+            }.toMutableList()
+        }
+    }
+}
