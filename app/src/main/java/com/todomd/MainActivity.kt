@@ -16,6 +16,8 @@ import android.widget.PopupMenu
 import android.widget.TextView
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 /** Главный экран «Запланировано»: список + быстрый ввод внизу. */
 class MainActivity : Activity() {
@@ -51,8 +53,9 @@ class MainActivity : Activity() {
             selector = ColorDrawable(Color.TRANSPARENT)
             adapter = this@MainActivity.adapter
         }
-        val empty = label("Нет задач.\nДобавьте первую внизу ↓", 16f, Pal.DIM).apply {
+        val empty = label("Все дела завершены.\nВремя чистого листа.", 15f, Pal.SYNTAX).apply {
             gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.25f)
         }
         list.emptyView = empty
         val frame = FrameLayout(this)
@@ -60,36 +63,34 @@ class MainActivity : Activity() {
         frame.addView(empty, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-        // панель «Отменить» после случайного завершения
-        undoText = label("Задача завершена", 15f, Pal.TEXT)
+        undoText = label("Задача завершена", 14f, Pal.TEXT)
         undoBar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = roundBg(Pal.CHIP)
+            background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 8)
             setPadding(dp(16), 0, dp(4), 0)
             visibility = View.GONE
         }
         undoBar.addView(undoText, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val undoBtn = label("ВЕРНУТЬ", 14f, Pal.BLUE, true).apply {
+        val undoBtn = label("ВЕРНУТЬ", 14f, Pal.ACCENT_COLOR, true).apply {
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = ripple()
             setOnClickListener { undo() }
         }
         undoBar.addView(undoBtn)
         root.addView(undoBar, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-            setMargins(dp(12), dp(4), dp(12), dp(4))
+            setMargins(dp(16), dp(4), dp(16), dp(4))
         })
 
-        // быстрый ввод
         input = EditText(this).apply {
             hint = "Новая задача"
             setTextColor(Pal.TEXT)
-            setHintTextColor(Pal.DIM)
-            textSize = 17f
+            setHintTextColor(Pal.SYNTAX)
+            textSize = 16f
             background = null
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = EditorInfo.IME_ACTION_DONE
-            setPadding(dp(8), dp(12), dp(8), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             setOnEditorActionListener { _, action, _ ->
                 if (action == EditorInfo.IME_ACTION_DONE) {
                     addTask()
@@ -97,14 +98,26 @@ class MainActivity : Activity() {
                 } else false
             }
         }
+        val barContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Pal.BG)
+            setPadding(dp(16), dp(4), dp(16), dp(20))
+        }
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Pal.CARD)
-            setPadding(dp(16), dp(2), dp(4), dp(2))
+            background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 10)
+            setPadding(dp(8), dp(2), dp(4), dp(2))
         }
         bar.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
-        bar.addView(icon(R.drawable.ic_add, Pal.BLUE) { addTask() })
-        root.addView(bar)
+        bar.addView(icon(R.drawable.ic_add, Pal.ACCENT_COLOR) { addTask() })
+        barContainer.addView(bar)
+        root.addView(barContainer)
+
+        ViewCompat.setOnApplyWindowInsetsListener(barContainer) { v, insets ->
+            val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            v.setPadding(dp(16), dp(4), dp(16), navBars.bottom + dp(20))
+            insets
+        }
 
         setContentView(root)
 
@@ -169,18 +182,19 @@ class MainActivity : Activity() {
     }
 
     private fun showMenu(anchor: View) {
-        val pm = PopupMenu(this, anchor)
-        pm.menu.add(0, 1, 0, "Завершённые")
-        pm.menu.add(0, 2, 1, "Корзина")
-        pm.menu.add(0, 3, 2, "Синхронизация и бэкап")
-        pm.setOnMenuItemClickListener {
-            when (it.itemId) {
-                1 -> startActivity(Intent(this, CompletedActivity::class.java))
-                2 -> startActivity(Intent(this, TrashActivity::class.java))
-                3 -> startActivity(Intent(this, SyncActivity::class.java))
-            }
-            true
-        }
-        pm.show()
+        showPaperMenu(
+            anchor,
+            listOf(
+                PaperMenuItem("Завершённые", R.drawable.ic_check_circle) {
+                    startActivity(Intent(this, CompletedActivity::class.java))
+                },
+                PaperMenuItem("Корзина", R.drawable.ic_delete, isDividerAfter = true) {
+                    startActivity(Intent(this, TrashActivity::class.java))
+                },
+                PaperMenuItem("Синхронизация и бэкап", R.drawable.ic_cloud) {
+                    startActivity(Intent(this, SyncActivity::class.java))
+                }
+            )
+        )
     }
 }

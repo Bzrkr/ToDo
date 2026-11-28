@@ -47,7 +47,7 @@ class SyncActivity : Activity() {
             setBackgroundColor(Pal.BG)
             fitsSystemWindows = true
         }
-        root.addView(header("Синхронизация", Pal.BLUE, true, null))
+        root.addView(header("Синхронизация и защита", Pal.TEXT, true, null))
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -59,12 +59,12 @@ class SyncActivity : Activity() {
         }
         root.addView(scroll, LinearLayout.LayoutParams(MATCH, MATCH))
 
-        col.addView(label("Google Drive", 18f, Pal.BLUE, true).apply { setPadding(0, 0, 0, dp(8)) })
-        accountLabel = label("Аккаунт не подключён", 15f, Pal.TEXT)
+        col.addView(label("Google Drive", 17f, Pal.TEXT, true).apply { setPadding(0, 0, 0, dp(8)) })
+        accountLabel = label("Аккаунт не подключён", 14f, Pal.TEXT)
         col.addView(accountLabel)
 
-        signInBtn = label("ПОДКЛЮЧИТЬ АККАУНТ", 14f, Pal.BG, true).apply {
-            background = roundBg(Pal.BLUE, 8)
+        signInBtn = label("ПОДКЛЮЧИТЬ АККАУНТ", 13f, Pal.BG, true).apply {
+            background = roundBg(Pal.ACCENT_COLOR, 8)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             gravity = Gravity.CENTER
             setOnClickListener { handleAuthAction() }
@@ -75,11 +75,11 @@ class SyncActivity : Activity() {
 
         col.addView(divider())
 
-        col.addView(label("Шифрование данных (AES-256)", 18f, Pal.BLUE, true).apply { setPadding(0, dp(20), 0, dp(8)) })
+        col.addView(label("Шифрование данных (AES-256)", 17f, Pal.TEXT, true).apply { setPadding(0, dp(20), 0, dp(8)) })
         col.addView(label("Защищает задачи перед отправкой в облако сквозным шифрованием.", 14f, Pal.DIM))
 
-        val passBtn = label("Задать пароль шифрования", 14f, Pal.BLUE, true).apply {
-            background = roundBg(Pal.CARD, 8)
+        val passBtn = label("Задать пароль шифрования", 13f, Pal.TEXT, true).apply {
+            background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 8)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             setOnClickListener { promptPassword() }
         }
@@ -89,7 +89,7 @@ class SyncActivity : Activity() {
 
         col.addView(divider())
 
-        col.addView(label("Облачные действия", 18f, Pal.BLUE, true).apply { setPadding(0, dp(20), 0, dp(8)) })
+        col.addView(label("Облачные действия", 17f, Pal.TEXT, true).apply { setPadding(0, dp(20), 0, dp(8)) })
 
         val uploadBtn = actionButton("Выгрузить в Google Drive (зашифровано)") { uploadToDrive() }
         val downloadBtn = actionButton("Восстановить из Google Drive") { downloadFromDrive() }
@@ -102,13 +102,13 @@ class SyncActivity : Activity() {
             }
         })
 
-        col.addView(label("Резервная копия на устройстве", 18f, Pal.BLUE, true).apply { setPadding(0, dp(10), 0, dp(8)) })
+        col.addView(label("Резервная копия на устройстве", 17f, Pal.TEXT, true).apply { setPadding(0, dp(10), 0, dp(8)) })
         val exportBtn = actionButton("Экспорт в зашифрованный файл (.enc)") { exportLocalFile() }
         val importBtn = actionButton("Импорт из зашифрованного файла (.enc)") { importLocalFile() }
         col.addView(exportBtn)
         col.addView(importBtn)
 
-        statusText = label("", 14f, Pal.GREEN).apply {
+        statusText = label("", 14f, Pal.SYNC).apply {
             setPadding(0, dp(20), 0, dp(10))
         }
         col.addView(statusText)
@@ -118,8 +118,8 @@ class SyncActivity : Activity() {
     }
 
     private fun actionButton(text: String, onClick: () -> Unit): TextView =
-        label(text, 14f, Pal.TEXT, true).apply {
-            background = roundBg(Pal.CARD, 8)
+        label(text, 14f, Pal.TEXT, false).apply {
+            background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 8)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply {

@@ -33,13 +33,14 @@ class TrashActivity : Activity() {
             fitsSystemWindows = true
         }
         root.addView(header("Корзина", Pal.TEXT, true) { v ->
-            val pm = PopupMenu(this, v)
-            pm.menu.add(0, 1, 0, "Очистить корзину")
-            pm.setOnMenuItemClickListener {
-                confirmEmpty()
-                true
-            }
-            pm.show()
+            showPaperMenu(
+                v,
+                listOf(
+                    PaperMenuItem("Очистить корзину", R.drawable.ic_delete) {
+                        confirmEmpty()
+                    }
+                )
+            )
         })
 
         val list = ListView(this).apply {
@@ -47,7 +48,7 @@ class TrashActivity : Activity() {
             selector = ColorDrawable(Color.TRANSPARENT)
             adapter = this@TrashActivity.adapter
         }
-        val empty = label("Корзина пуста", 16f, Pal.DIM).apply { gravity = Gravity.CENTER }
+        val empty = label("Корзина пуста", 15f, Pal.SYNTAX).apply { gravity = Gravity.CENTER }
         list.emptyView = empty
         val frame = FrameLayout(this)
         frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))

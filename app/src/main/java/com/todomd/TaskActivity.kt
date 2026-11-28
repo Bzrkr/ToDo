@@ -98,10 +98,11 @@ class TaskActivity : Activity() {
         ) { onTitleCheck() }
         titleEdit = EditText(this).apply {
             setText(task.title)
-            setTextColor(Pal.TEXT)
-            setHintTextColor(Pal.DIM)
+            setTextColor(if (task.completed != null) Pal.DONE else Pal.TEXT)
+            setHintTextColor(Pal.SYNTAX)
             hint = "Название"
-            textSize = 24f
+            textSize = 20f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             background = null
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -124,18 +125,18 @@ class TaskActivity : Activity() {
 
         val addStep = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(16), 0, dp(16), 0)
             background = ripple()
             isClickable = true
             setOnClickListener { addNewStep() }
         }
-        addStep.addView(icon(R.drawable.ic_add, Pal.BLUE))
-        addStep.addView(label("Добавить шаг", 17f, Pal.BLUE).apply { setPadding(dp(8), 0, 0, 0) })
+        addStep.addView(icon(R.drawable.ic_add, Pal.ACCENT_COLOR))
+        addStep.addView(label("Добавить шаг", 16f, Pal.ACCENT_COLOR).apply { setPadding(dp(8), 0, 0, 0) })
         content.addView(addStep)
         content.addView(divider())
 
         // срок
-        dueText = label("", 17f, Pal.DIM)
+        dueText = label("", 16f, Pal.DIM)
         dueClear = icon(R.drawable.ic_close, Pal.DIM) {
             task.due = null
             task.repeat = null
@@ -147,7 +148,7 @@ class TaskActivity : Activity() {
         content.addView(divider())
 
         // повтор
-        repText = label("", 17f, Pal.DIM)
+        repText = label("", 16f, Pal.DIM)
         repClear = icon(R.drawable.ic_close, Pal.DIM) {
             task.repeat = null
             refresh()
@@ -166,7 +167,7 @@ class TaskActivity : Activity() {
         val c = task.completed
         if (c != null) {
             content.addView(divider())
-            content.addView(line(R.drawable.ic_check, label("Выполнено: " + Fmt.dateTime(c), 17f, Pal.GREEN), null))
+            content.addView(line(R.drawable.ic_check, label("Выполнено: " + Fmt.dateTime(c), 16f, Pal.DIM), null))
         }
         content.addView(divider())
 
@@ -175,11 +176,12 @@ class TaskActivity : Activity() {
             setText(task.note)
             hint = "Добавить заметку"
             setTextColor(Pal.TEXT)
-            setHintTextColor(Pal.DIM)
-            textSize = 16f
+            setHintTextColor(Pal.SYNTAX)
+            textSize = 15f
             background = null
             gravity = Gravity.TOP
             minLines = 4
+            setLineSpacing(0f, 1.25f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
             setPadding(dp(20), dp(14), dp(20), dp(14))
@@ -192,7 +194,7 @@ class TaskActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), 0, dp(8), 0)
         }
-        bottom.addView(label("Создано " + Fmt.created(task.created), 14f, Pal.DIM), LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottom.addView(label("Создано " + Fmt.created(task.created), 12f, Pal.SYNTAX, mono = true), LinearLayout.LayoutParams(0, WRAP, 1f))
         bottom.addView(icon(R.drawable.ic_delete, Pal.DIM) { deleteTask() })
         root.addView(bottom)
 
@@ -205,11 +207,11 @@ class TaskActivity : Activity() {
     private fun line(iconRes: Int, text: TextView, clear: ImageView?): LinearLayout {
         val r = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(4), 0)
+            setPadding(dp(16), 0, dp(4), 0)
             background = ripple()
             isClickable = true
         }
-        r.addView(icon(iconRes, Pal.BLUE))
+        r.addView(icon(iconRes, Pal.DIM))
         text.setPadding(dp(8), dp(14), dp(8), dp(14))
         r.addView(text, LinearLayout.LayoutParams(0, WRAP, 1f))
         if (clear != null) r.addView(clear)
@@ -218,18 +220,18 @@ class TaskActivity : Activity() {
 
     private fun paintStar() {
         starView.setImageResource(if (task.starred) R.drawable.ic_star_filled else R.drawable.ic_star)
-        starView.setColorFilter(if (task.starred) Pal.BLUE else Pal.DIM)
+        starView.setColorFilter(if (task.starred) Pal.STAR else Pal.DIM)
     }
 
     private fun refresh() {
         val d = task.due
         dueText.text = if (d != null) "Срок: " + Fmt.dueWord(d) else "Добавить срок"
-        dueText.setTextColor(if (d != null) Pal.BLUE else Pal.DIM)
+        dueText.setTextColor(if (d != null) Pal.ACCENT_COLOR else Pal.DIM)
         dueClear.visibility = if (d != null) View.VISIBLE else View.GONE
 
         val r = task.repeat
         repText.text = if (r != null) Fmt.repeat(r) else "Повтор"
-        repText.setTextColor(if (r != null) Pal.BLUE else Pal.DIM)
+        repText.setTextColor(if (r != null) Pal.ACCENT_COLOR else Pal.DIM)
         repClear.visibility = if (r != null) View.VISIBLE else View.GONE
     }
 
@@ -265,9 +267,9 @@ class TaskActivity : Activity() {
         val edit = EditText(this).apply {
             setText(step.text)
             hint = "Шаг"
-            setTextColor(if (step.done) Pal.DIM else Pal.TEXT)
-            setHintTextColor(Pal.DIM)
-            textSize = 16f
+            setTextColor(if (step.done) Pal.DONE else Pal.TEXT)
+            setHintTextColor(Pal.SYNTAX)
+            textSize = 15f
             background = null
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -283,7 +285,7 @@ class TaskActivity : Activity() {
         chk.setOnClickListener {
             step.done = !step.done
             chk.setImageResource(if (step.done) R.drawable.circle_done else R.drawable.ring)
-            edit.setTextColor(if (step.done) Pal.DIM else Pal.TEXT)
+            edit.setTextColor(if (step.done) Pal.DONE else Pal.TEXT)
             edit.strike(step.done)
         }
         val del = icon(R.drawable.ic_close, Pal.DIM, 40, 10) {

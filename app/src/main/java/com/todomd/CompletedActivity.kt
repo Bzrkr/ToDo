@@ -46,35 +46,40 @@ class CompletedActivity : Activity() {
             setBackgroundColor(Pal.BG)
             fitsSystemWindows = true
         }
-        root.addView(header("Завершённые", Pal.GREEN, true) { v ->
-            val pm = PopupMenu(this, v)
-            pm.menu.add(0, 1, 0, "Очистить (в корзину)")
-            pm.setOnMenuItemClickListener {
-                confirmClear()
-                true
-            }
-            pm.show()
+        root.addView(header("Завершённые", Pal.TEXT, true) { v ->
+            showPaperMenu(
+                v,
+                listOf(
+                    PaperMenuItem("Очистить (в корзину)", R.drawable.ic_delete) {
+                        confirmClear()
+                    }
+                )
+            )
         })
 
-        // Сортировка по … ▾   ✕
-        sortLabel = label("", 16f, Pal.GREEN).apply {
-            setPadding(dp(20), dp(12), dp(8), dp(12))
+        sortLabel = label("", 13f, Pal.DIM, mono = true).apply {
+            setPadding(dp(16), dp(10), dp(8), dp(10))
             setOnClickListener { showSortMenu(it) }
         }
-        val sortRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val sortRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 8)
+        }
         sortRow.addView(sortLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
-        sortRow.addView(icon(R.drawable.ic_close, Pal.GREEN) {
+        sortRow.addView(icon(R.drawable.ic_close, Pal.DIM) {
             sort = 0
             reload()
         })
-        root.addView(sortRow)
+        root.addView(sortRow, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            setMargins(dp(16), dp(8), dp(16), dp(8))
+        })
 
         val list = ListView(this).apply {
             divider = null
             selector = ColorDrawable(Color.TRANSPARENT)
             adapter = this@CompletedActivity.adapter
         }
-        val empty = label("Пока нет завершённых задач", 16f, Pal.DIM).apply { gravity = Gravity.CENTER }
+        val empty = label("Пока нет завершённых задач", 15f, Pal.SYNTAX).apply { gravity = Gravity.CENTER }
         list.emptyView = empty
         val frame = FrameLayout(this)
         frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -104,14 +109,16 @@ class CompletedActivity : Activity() {
     }
 
     private fun showSortMenu(anchor: View) {
-        val pm = PopupMenu(this, anchor)
-        sorts.forEachIndexed { i, s -> pm.menu.add(0, i, i, "По $s") }
-        pm.setOnMenuItemClickListener {
-            sort = it.itemId
-            reload()
-            true
-        }
-        pm.show()
+        showPaperMenu(
+            anchor,
+            sorts.mapIndexed { i, s ->
+                PaperMenuItem("По $s") {
+                    sort = i
+                    reload()
+                }
+            },
+            alignRight = false
+        )
     }
 
     private fun confirmClear() {

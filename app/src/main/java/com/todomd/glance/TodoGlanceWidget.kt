@@ -36,6 +36,7 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextDecoration
@@ -67,11 +68,16 @@ class TodoGlanceWidget : GlanceAppWidget() {
                 store.plannedSorted()
             }
 
+            val textPrimaryProvider = androidx.glance.unit.ColorProvider(R.color.text_primary)
+            val textDimProvider = androidx.glance.unit.ColorProvider(R.color.text_secondary)
+            val textDoneProvider = androidx.glance.unit.ColorProvider(R.color.text_done)
+            val textOverdueProvider = androidx.glance.unit.ColorProvider(R.color.status_overdue)
+
             Box(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .background(Color(0xFF1B, 0x1B, 0x1D))
-                    .cornerRadius(16.dp)
+                    .cornerRadius(18.dp)
+                    .background(Color(0xE6141413L))
                     .padding(8.dp)
             ) {
                 Column(modifier = GlanceModifier.fillMaxSize()) {
@@ -80,7 +86,7 @@ class TodoGlanceWidget : GlanceAppWidget() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Image(
-                            provider = ImageProvider(R.drawable.ic_check),
+                            provider = ImageProvider(R.drawable.circle_done),
                             contentDescription = "App Icon",
                             modifier = GlanceModifier
                                 .size(24.dp)
@@ -90,8 +96,8 @@ class TodoGlanceWidget : GlanceAppWidget() {
                         Text(
                             text = if (isDone) "Завершено" else "Запланировано",
                             style = TextStyle(
-                                color = androidx.glance.unit.ColorProvider(Color(0xFFE6, 0xE6, 0xE6)),
-                                fontSize = 18.sp,
+                                color = textPrimaryProvider,
+                                fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             modifier = GlanceModifier
@@ -132,9 +138,9 @@ class TodoGlanceWidget : GlanceAppWidget() {
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (isDone) "Нет завершённых задач" else "Нет запланированных задач",
+                                text = if (isDone) "Нет завершённых задач" else "Все дела завершены",
                                 style = TextStyle(
-                                    color = androidx.glance.unit.ColorProvider(Color(0x9A, 0xA0, 0xA6)),
+                                    color = textDimProvider,
                                     fontSize = 14.sp
                                 )
                             )
@@ -145,16 +151,16 @@ class TodoGlanceWidget : GlanceAppWidget() {
                                 val due = task.due
                                 val overdue = due != null && due.isBefore(LocalDate.now())
                                 val subText = buildString {
-                                    append("Задачи")
                                     if (task.steps.isNotEmpty()) {
-                                        append(" · ✓ ${task.steps.count { it.done }}/${task.steps.size}")
+                                        append("${task.steps.count { it.done }}/${task.steps.size} ")
                                     }
                                     if (due != null) {
-                                        append(" · ").append(Fmt.date(due))
+                                        append(Fmt.date(due))
                                     }
                                     val c = task.completed
                                     if (isDone && c != null) {
-                                        append(" · Выполнено: ").append(Fmt.dateTime(c))
+                                        if (isNotEmpty()) append(" · ")
+                                        append("Выполнено: ").append(Fmt.dateTime(c))
                                     }
                                 }
 
@@ -190,23 +196,23 @@ class TodoGlanceWidget : GlanceAppWidget() {
                                             text = task.title,
                                             maxLines = 1,
                                             style = TextStyle(
-                                                color = androidx.glance.unit.ColorProvider(
-                                                    if (isDone) Color(0x9A, 0xA0, 0xA6) else Color(0xFFE6, 0xE6, 0xE6)
-                                                ),
-                                                fontSize = 15.sp,
+                                                color = if (isDone) textDoneProvider else textPrimaryProvider,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Medium,
                                                 textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None
                                             )
                                         )
-                                        Text(
-                                            text = subText,
-                                            maxLines = 1,
-                                            style = TextStyle(
-                                                color = androidx.glance.unit.ColorProvider(
-                                                    if (overdue) Color(0xF2, 0x8B, 0x82) else Color(0x9A, 0xA0, 0xA6)
-                                                ),
-                                                fontSize = 12.sp
+                                        if (subText.isNotEmpty()) {
+                                            Text(
+                                                text = subText,
+                                                maxLines = 1,
+                                                style = TextStyle(
+                                                    color = if (overdue) textOverdueProvider else textDimProvider,
+                                                    fontSize = 12.sp,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
                                             )
-                                        )
+                                        }
                                     }
                                     if (task.repeat != null) {
                                         Image(
