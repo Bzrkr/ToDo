@@ -38,7 +38,7 @@ object Pal {
     val SYNC = Color.parseColor("#6B9E78")
     val TAG_BG = Color.parseColor("#22211E")
     val TAG_TEXT = Color.parseColor("#A8A49B")
-    val STAR = Color.parseColor("#D48806")
+    val STAR = Color.parseColor("#D99B26")
     val STAR_INACTIVE = Color.parseColor("#3A3834")
 
     val CHIP = CARD

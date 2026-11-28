@@ -22,7 +22,7 @@ enum class Mode { PLANNED, DONE, TRASH }
 
 class TaskAdapter(
     private val ctx: Context,
-    private val mode: Mode,
+    var mode: Mode,
     private val onCheck: (TaskListItem) -> Unit,
     private val onStar: (TaskListItem) -> Unit,
     private val onOpen: (TaskListItem) -> Unit

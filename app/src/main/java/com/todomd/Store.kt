@@ -2,6 +2,7 @@ package com.todomd
 
 import android.content.Context
 import com.todomd.data.AppDatabase
+import com.todomd.data.TabCounts
 import com.todomd.data.TaskDao
 import com.todomd.data.TaskEntity
 import com.todomd.data.TaskListRow
@@ -87,6 +88,10 @@ class Store(context: Context) {
 
     suspend fun plannedListItems(): List<TaskListItem> = withContext(Dispatchers.IO) {
         dao.getPlannedList().map { it.toListItem() }
+    }
+
+    suspend fun tabCounts(): TabCounts = withContext(Dispatchers.IO) {
+        dao.getTabCounts()
     }
 
     suspend fun widgetItems(done: Boolean, limit: Int = 50): List<TaskListItem> = withContext(Dispatchers.IO) {
@@ -317,8 +322,8 @@ class Store(context: Context) {
         changed()
     }
 
-    fun create(title: String, due: LocalDate? = null): Task {
-        val t = Task(newId(), title.trim(), due)
+    fun create(title: String, due: LocalDate? = null, starred: Boolean = false): Task {
+        val t = Task(newId(), title.trim(), due, starred = starred)
         save(t, Folder.PLANNED)
         return t
     }

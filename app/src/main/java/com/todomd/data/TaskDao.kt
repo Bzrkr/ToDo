@@ -30,6 +30,12 @@ data class TaskSearchRow(
     val note: String
 )
 
+data class TabCounts(
+    val planned: Int,
+    val starred: Int,
+    val done: Int
+)
+
 @Dao
 interface TaskDao {
     @Query("SELECT * FROM tasks WHERE folder = :folder")
@@ -96,6 +102,15 @@ interface TaskDao {
 
     @Query("SELECT * FROM tasks WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): TaskEntity?
+
+    @Query(
+        "SELECT " +
+            "COALESCE(SUM(CASE WHEN folder = 'PLANNED' THEN 1 ELSE 0 END), 0) AS planned, " +
+            "COALESCE(SUM(CASE WHEN folder = 'PLANNED' AND starred = 1 THEN 1 ELSE 0 END), 0) AS starred, " +
+            "COALESCE(SUM(CASE WHEN folder = 'DONE' THEN 1 ELSE 0 END), 0) AS done " +
+            "FROM tasks"
+    )
+    suspend fun getTabCounts(): TabCounts
 
     @Query("SELECT * FROM tasks")
     suspend fun getAll(): List<TaskEntity>

@@ -1,23 +1,36 @@
 package com.todomd
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.TypefaceSpan
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.AbsListView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupMenu
 import android.widget.TextView
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
+import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,16 +40,39 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Главный экран «Запланировано»: список + быстрый ввод внизу. */
+/** Главный экран с вкладками «Запланировано», «Важные» и «Завершённые». */
 class MainActivity : Activity() {
+    private enum class Tab(val title: String) {
+        PLANNED("Запланировано"),
+        STARRED("Важные"),
+        DONE("Завершённые")
+    }
+
+    private data class TabViews(val root: LinearLayout, val label: TextView, val indicator: View)
+
+    companion object {
+        private const val PAGE_SIZE = 50
+    }
+
     private lateinit var store: Store
     private lateinit var adapter: TaskAdapter
     private lateinit var input: EditText
     private lateinit var undoBar: LinearLayout
     private lateinit var undoText: TextView
     private lateinit var barContainer: LinearLayout
+    private lateinit var sortRow: LinearLayout
+    private lateinit var sortLabel: TextView
+    private lateinit var contentFrame: FrameLayout
     private lateinit var emptyView: TextView
     private lateinit var searchHeader: SearchableHeader
+    private val tabViews = mutableMapOf<Tab, TabViews>()
+    private var tabCounts = com.todomd.data.TabCounts(0, 0, 0)
+    private var currentTab = Tab.PLANNED
+    private var sort = 0
+    private val sorts = arrayOf("дате выполнения", "дате завершения", "названию")
+    private var loadedCount = 0
+    private var hasMore = true
+    private var isLoading = false
     private var searchJob: Job? = null
     private var loadJob: Job? = null
     private val searchScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -50,7 +86,13 @@ class MainActivity : Activity() {
 
         adapter = TaskAdapter(
             this, Mode.PLANNED,
-            onCheck = { complete(it) },
+            onCheck = { item ->
+                if (currentTab == Tab.DONE) {
+                    restoreDone(item)
+                } else {
+                    complete(item)
+                }
+            },
             onStar = { item ->
                 searchScope.launch {
                     withContext(Dispatchers.IO) { store.toggleStar(item.id) }
@@ -67,17 +109,17 @@ class MainActivity : Activity() {
         }
 
         searchHeader = searchableHeader(
-            title = "Запланировано",
+            title = "Задачи",
             color = Pal.TEXT,
             hint = "Поиск по задачам",
             onSearchOpen = {
                 barContainer.visibility = View.GONE
+                sortRow.visibility = View.GONE
                 undoBar.visibility = View.GONE
                 emptyView.text = "Ничего не найдено"
             },
             onSearchClose = {
-                barContainer.visibility = View.VISIBLE
-                emptyView.text = "Все дела завершены.\nВремя чистого листа."
+                updateTabChrome()
                 reload()
             },
             onQueryChange = { q -> performSearch(q) },
@@ -85,20 +127,166 @@ class MainActivity : Activity() {
         )
         root.addView(searchHeader.view)
 
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Pal.BG)
+            setPadding(dp(16), 0, dp(16), 0)
+        }
+        Tab.values().forEach { tab ->
+            val tabLabel = label(tab.title, 13.5f, Pal.DIM).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(4), dp(12), dp(4), dp(10))
+            }
+            val indicator = View(this).apply {
+                background = roundBg(Color.TRANSPARENT, 2)
+                layoutParams = LinearLayout.LayoutParams(MATCH, dp(2)).apply {
+                    setMargins(dp(10), 0, dp(10), 0)
+                }
+            }
+            val tabCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = ripple()
+                isClickable = true
+                setOnClickListener { selectTab(tab) }
+            }
+            tabCol.addView(tabLabel, LinearLayout.LayoutParams(MATCH, WRAP))
+            tabCol.addView(indicator)
+            tabViews[tab] = TabViews(tabCol, tabLabel, indicator)
+            tabBar.addView(tabCol, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        root.addView(tabBar)
+        root.addView(divider())
+
+        sortLabel = label("", 13f, Pal.DIM, mono = true).apply {
+            setPadding(dp(16), dp(10), dp(8), dp(10))
+            setOnClickListener { showSortMenu(it) }
+        }
+        sortRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundStrokeBg(Pal.CARD, Pal.DIVIDER, 1f, 8)
+            visibility = View.GONE
+        }
+        sortRow.addView(sortLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
+        sortRow.addView(icon(R.drawable.ic_close, Pal.DIM) {
+            sort = 0
+            reload()
+        })
+        root.addView(sortRow, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            setMargins(dp(16), dp(8), dp(16), dp(4))
+        })
+
         val list = ListView(this).apply {
             divider = null
             selector = ColorDrawable(Color.TRANSPARENT)
             adapter = this@MainActivity.adapter
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
+                override fun onScroll(
+                    view: AbsListView?,
+                    firstVisibleItem: Int,
+                    visibleItemCount: Int,
+                    totalItemCount: Int
+                ) {
+                    val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()
+                    if (currentTab == Tab.DONE && !isSearching && !isLoading && hasMore && totalItemCount > 0 &&
+                        firstVisibleItem + visibleItemCount >= totalItemCount - 5
+                    ) {
+                        loadNextPage()
+                    }
+                }
+            })
         }
-        emptyView = label("Все дела завершены.\nВремя чистого листа.", 15f, Pal.SYNTAX).apply {
+        emptyView = label(emptyTextFor(currentTab), 15f, Pal.SYNTAX).apply {
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.25f)
         }
         list.emptyView = emptyView
-        val frame = FrameLayout(this)
-        frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
-        frame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))
-        root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val minSwipeDistance = dp(56)
+        val minSwipeVelocity = dp(350)
+        val maxDragOffset = dp(48).toFloat()
+        contentFrame = object : FrameLayout(this) {
+            private var downX = 0f
+            private var downY = 0f
+            private var swiping = false
+            private var velocityTracker: VelocityTracker? = null
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = ev.x
+                        downY = ev.y
+                        swiping = false
+                        velocityTracker?.recycle()
+                        velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        velocityTracker?.addMovement(ev)
+                        val dx = ev.x - downX
+                        val dy = ev.y - downY
+                        if (!swiping && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.4f) {
+                            val canSwipe = (dx < 0 && currentTab.ordinal < Tab.values().lastIndex) ||
+                                (dx > 0 && currentTab.ordinal > 0)
+                            if (canSwipe) {
+                                swiping = true
+                                return true
+                            }
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        velocityTracker?.recycle()
+                        velocityTracker = null
+                        swiping = false
+                    }
+                }
+                return swiping
+            }
+
+            override fun onTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        velocityTracker?.addMovement(ev)
+                        val dx = ev.x - downX
+                        translationX = (dx * 0.25f).coerceIn(-maxDragOffset, maxDragOffset)
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        velocityTracker?.addMovement(ev)
+                        velocityTracker?.computeCurrentVelocity(1000)
+                        val vx = velocityTracker?.xVelocity ?: 0f
+                        val dx = ev.x - downX
+                        velocityTracker?.recycle()
+                        velocityTracker = null
+                        swiping = false
+
+                        val tabs = Tab.values()
+                        when {
+                            (dx < -minSwipeDistance || vx < -minSwipeVelocity) && currentTab.ordinal < tabs.lastIndex ->
+                                selectTab(tabs[currentTab.ordinal + 1])
+                            (dx > minSwipeDistance || vx > minSwipeVelocity) && currentTab.ordinal > 0 ->
+                                selectTab(tabs[currentTab.ordinal - 1])
+                            else -> animate().translationX(0f).setDuration(120).start()
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        velocityTracker?.recycle()
+                        velocityTracker = null
+                        swiping = false
+                        animate().translationX(0f).setDuration(120).start()
+                        return true
+                    }
+                }
+                return super.onTouchEvent(ev)
+            }
+        }
+        contentFrame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
+        contentFrame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(contentFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         undoText = label("Задача завершена", 14f, Pal.TEXT)
         undoBar = LinearLayout(this).apply {
@@ -159,6 +347,8 @@ class MainActivity : Activity() {
         setContentView(root)
 
         savedInstanceState?.let { b ->
+            currentTab = Tab.values().getOrElse(b.getInt("tab", 0)) { Tab.PLANNED }
+            sort = b.getInt("sort", 0)
             undoId = b.getString("undo_id")
             if (b.getBoolean("undo_visible", false) && undoId != null) {
                 undoText.text = b.getString("undo_text", "Задача завершена")
@@ -174,10 +364,13 @@ class MainActivity : Activity() {
                 }
             }
         }
+        updateTabChrome()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putInt("tab", currentTab.ordinal)
+        outState.putInt("sort", sort)
         outState.putString("undo_id", undoId)
         outState.putString("undo_text", undoText.text.toString())
         outState.putBoolean("undo_visible", undoBar.visibility == View.VISIBLE)
@@ -193,16 +386,133 @@ class MainActivity : Activity() {
         reload()
     }
 
+    private fun emptyTextFor(tab: Tab): String = when (tab) {
+        Tab.PLANNED -> "Все дела завершены.\nВремя чистого листа."
+        Tab.STARRED -> "Нет важных задач.\nОтметьте задачу звёздочкой."
+        Tab.DONE -> "Пока нет завершённых задач"
+    }
+
+    private fun selectTab(tab: Tab) {
+        if (currentTab == tab) return
+        val dir = if (tab.ordinal > currentTab.ordinal) 1 else -1
+        currentTab = tab
+        updateTabChrome()
+        contentFrame.animate().cancel()
+        contentFrame.translationX = dir * dp(28).toFloat()
+        contentFrame.alpha = 0.7f
+        contentFrame.animate()
+            .translationX(0f)
+            .alpha(1f)
+            .setDuration(160)
+            .start()
+        reload()
+    }
+
+    private fun updateTabChrome() {
+        val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
+        adapter.mode = if (currentTab == Tab.DONE) Mode.DONE else Mode.PLANNED
+
+        tabViews.forEach { (tab, views) ->
+            val selected = tab == currentTab
+            views.label.setTextColor(if (selected) Pal.TEXT else Pal.DIM)
+            views.label.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            views.label.text = formatTabText(tab)
+            views.indicator.background = roundBg(if (selected) Pal.ACCENT_COLOR else Color.TRANSPARENT, 2)
+        }
+
+        if (isSearching) {
+            barContainer.visibility = View.GONE
+            sortRow.visibility = View.GONE
+            emptyView.text = if (searchHeader.query.isBlank()) emptyTextFor(currentTab) else "Ничего не найдено"
+        } else {
+            barContainer.visibility = if (currentTab == Tab.DONE) View.GONE else View.VISIBLE
+            sortRow.visibility = if (currentTab == Tab.DONE) View.VISIBLE else View.GONE
+            emptyView.text = emptyTextFor(currentTab)
+        }
+        input.hint = if (currentTab == Tab.STARRED) "Новая важная задача" else "Новая задача"
+        sortLabel.text = "Сортировка по ${sorts[sort]} ▾"
+    }
+
+    private fun formatTabText(tab: Tab): CharSequence {
+        val count = when (tab) {
+            Tab.PLANNED -> tabCounts.planned
+            Tab.STARRED -> tabCounts.starred
+            Tab.DONE -> tabCounts.done
+        }
+        if (count <= 0) return tab.title
+        val sb = SpannableStringBuilder(tab.title)
+        val start = sb.length
+        sb.append(" ").append(count.toString())
+        sb.setSpan(TypefaceSpan("monospace"), start + 1, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.setSpan(ForegroundColorSpan(Pal.SYNTAX), start + 1, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.setSpan(RelativeSizeSpan(0.85f), start + 1, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return sb
+    }
+
+    private fun refreshTabCounts() {
+        searchScope.launch {
+            tabCounts = store.tabCounts()
+            tabViews.forEach { (tab, views) ->
+                views.label.text = formatTabText(tab)
+            }
+        }
+    }
+
     private fun reload() {
+        sortLabel.text = "Сортировка по ${sorts[sort]} ▾"
+        refreshTabCounts()
         if (::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()) {
             performSearch(searchHeader.query, debounce = false)
             return
         }
         searchJob?.cancel()
         loadJob?.cancel()
+        loadedCount = 0
+        hasMore = true
+        isLoading = true
+        val tabSnapshot = currentTab
         loadJob = searchScope.launch {
-            val items = store.plannedListItems()
-            adapter.set(items, "")
+            try {
+                when (tabSnapshot) {
+                    Tab.PLANNED -> {
+                        val items = store.plannedListItems()
+                        adapter.set(items, "")
+                        hasMore = false
+                    }
+                    Tab.STARRED -> {
+                        val items = store.plannedListItems().filter { it.starred }
+                        adapter.set(items, "")
+                        hasMore = false
+                    }
+                    Tab.DONE -> {
+                        val items = store.doneListItems(sort, PAGE_SIZE, 0)
+                        adapter.set(items, "")
+                        loadedCount = items.size
+                        hasMore = items.size == PAGE_SIZE
+                    }
+                }
+            } finally {
+                if (loadJob === coroutineContext[Job]) {
+                    isLoading = false
+                }
+            }
+        }
+    }
+
+    private fun loadNextPage() {
+        if (currentTab != Tab.DONE || isLoading || !hasMore) return
+        isLoading = true
+        loadJob = searchScope.launch {
+            try {
+                val more = store.doneListItems(sort, PAGE_SIZE, loadedCount)
+                adapter.append(more)
+                loadedCount += more.size
+                hasMore = more.size == PAGE_SIZE
+            } finally {
+                if (loadJob === coroutineContext[Job]) {
+                    isLoading = false
+                }
+            }
         }
     }
 
@@ -211,14 +521,17 @@ class MainActivity : Activity() {
         searchJob?.cancel()
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) {
-            emptyView.text = "Все дела завершены.\nВремя чистого листа."
+            emptyView.text = emptyTextFor(currentTab)
             reload()
             return
         }
         emptyView.text = "Ничего не найдено"
+        val tabSnapshot = currentTab
         searchJob = searchScope.launch {
             if (debounce) delay(180)
-            val results = store.searchListItems(cleanQuery, Folder.PLANNED)
+            val folder = if (tabSnapshot == Tab.DONE) Folder.DONE else Folder.PLANNED
+            val raw = store.searchListItems(cleanQuery, folder)
+            val results = if (tabSnapshot == Tab.STARRED) raw.filter { it.starred } else raw
             adapter.set(results, cleanQuery)
         }
     }
@@ -238,8 +551,9 @@ class MainActivity : Activity() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
         input.text.clear()
+        val starred = currentTab == Tab.STARRED
         searchScope.launch {
-            withContext(Dispatchers.IO) { store.create(text) }
+            withContext(Dispatchers.IO) { store.create(text, starred = starred) }
             reload()
         }
     }
@@ -262,6 +576,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun restoreDone(t: TaskListItem) {
+        searchScope.launch {
+            withContext(Dispatchers.IO) { store.restore(t.id) }
+            Toast.makeText(this@MainActivity, "Возвращено в «Запланировано»", Toast.LENGTH_SHORT).show()
+            reload()
+        }
+    }
+
     private fun undo() {
         val id = undoId ?: return
         undoId = null
@@ -273,20 +595,46 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showMenu(anchor: View) {
+    private fun showSortMenu(anchor: View) {
         showPaperMenu(
             anchor,
-            listOf(
-                PaperMenuItem("Завершённые", R.drawable.ic_check_circle) {
-                    startActivity(Intent(this, CompletedActivity::class.java))
-                },
-                PaperMenuItem("Корзина", R.drawable.ic_delete, isDividerAfter = true) {
-                    startActivity(Intent(this, TrashActivity::class.java))
-                },
-                PaperMenuItem("Синхронизация и бэкап", R.drawable.ic_cloud) {
-                    startActivity(Intent(this, SyncActivity::class.java))
+            sorts.mapIndexed { i, s ->
+                PaperMenuItem("По $s") {
+                    sort = i
+                    reload()
                 }
-            )
+            },
+            alignRight = false
         )
+    }
+
+    private fun confirmClearDone() {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Очистить завершённые?")
+            .setMessage("Все завершённые задачи будут перемещены в корзину.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Очистить") { _, _ ->
+                searchScope.launch {
+                    withContext(Dispatchers.IO) { store.trashAllDone() }
+                    reload()
+                }
+            }
+            .show()
+    }
+
+    private fun showMenu(anchor: View) {
+        val items = mutableListOf<PaperMenuItem>()
+        if (currentTab == Tab.DONE) {
+            items += PaperMenuItem("Очистить завершённые", R.drawable.ic_delete, isDividerAfter = true) {
+                confirmClearDone()
+            }
+        }
+        items += PaperMenuItem("Корзина", R.drawable.ic_delete, isDividerAfter = true) {
+            startActivity(Intent(this, TrashActivity::class.java))
+        }
+        items += PaperMenuItem("Синхронизация и бэкап", R.drawable.ic_cloud) {
+            startActivity(Intent(this, SyncActivity::class.java))
+        }
+        showPaperMenu(anchor, items)
     }
 }
