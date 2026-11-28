@@ -722,7 +722,7 @@ class MainActivity : Activity() {
     private fun attachItemTouchHelper(rv: RecyclerView) {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Pal.TEXT
+            color = Pal.BG
             textSize = dp(13).toFloat()
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
@@ -736,7 +736,9 @@ class MainActivity : Activity() {
             override fun getMovementFlags(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int {
                 val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
                 if (currentTab == Tab.DONE || isSearching) return 0
-                val dragFlags = if (selectedTag == null) ItemTouchHelper.UP or ItemTouchHelper.DOWN else 0
+                val dragFlags = if (currentTab == Tab.PLANNED && selectedTag == null) {
+                    ItemTouchHelper.UP or ItemTouchHelper.DOWN
+                } else 0
                 return makeMovementFlags(dragFlags, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT)
             }
 
@@ -808,18 +810,20 @@ class MainActivity : Activity() {
                 if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE && dX != 0f) {
                     val v = viewHolder.itemView
                     bgPaint.color = if (dX > 0) Pal.SYNC else Pal.ACCENT_COLOR
+                    val left = if (dX > 0) v.left.toFloat() else (v.right + dX).coerceAtLeast(v.left.toFloat())
+                    val right = if (dX > 0) (v.left + dX).coerceAtMost(v.right.toFloat()) else v.right.toFloat()
+                    val save = c.save()
+                    c.clipRect(left, v.top.toFloat(), right, v.bottom.toFloat())
+                    c.drawRect(left, v.top.toFloat(), right, v.bottom.toFloat(), bgPaint)
+                    val textY = v.top + (v.height - (textPaint.descent() + textPaint.ascent())) / 2f
                     if (dX > 0) {
-                        c.drawRect(v.left.toFloat(), v.top.toFloat(), v.left + dX, v.bottom.toFloat(), bgPaint)
-                        val label = "Выполнить"
-                        val textY = v.top + (v.height - (textPaint.descent() + textPaint.ascent())) / 2f
-                        c.drawText(label, v.left + dp(20).toFloat(), textY, textPaint)
+                        c.drawText("Выполнить", v.left + dp(20).toFloat(), textY, textPaint)
                     } else {
-                        c.drawRect(v.right + dX, v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat(), bgPaint)
                         val label = "Завтра / Корзина"
                         val w = textPaint.measureText(label)
-                        val textY = v.top + (v.height - (textPaint.descent() + textPaint.ascent())) / 2f
                         c.drawText(label, v.right - w - dp(20), textY, textPaint)
                     }
+                    c.restoreToCount(save)
                 }
                 super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionState, isCurrentlyActive)
             }

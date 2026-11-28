@@ -376,10 +376,7 @@ class Store(context: Context) {
     }
 
     suspend fun updateSortOrder(orderedIds: List<String>) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        orderedIds.forEachIndexed { index, id ->
-            dao.updateSortOrder(id, index + 1, now)
-        }
+        dao.updateSortOrders(orderedIds)
         changed()
     }
 

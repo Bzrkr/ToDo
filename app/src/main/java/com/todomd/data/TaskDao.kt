@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.todomd.Folder
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
@@ -148,6 +149,13 @@ interface TaskDao {
 
     @Query("UPDATE tasks SET sortOrder = :sortOrder, updatedAt = :now WHERE id = :id")
     suspend fun updateSortOrder(id: String, sortOrder: Int, now: Long = System.currentTimeMillis())
+
+    @Transaction
+    suspend fun updateSortOrders(orderedIds: List<String>, now: Long = System.currentTimeMillis()) {
+        orderedIds.forEachIndexed { index, id ->
+            updateSortOrder(id, index + 1, now)
+        }
+    }
 
     @Query("SELECT * FROM tasks WHERE folder = :folder AND (title LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR stepsRaw LIKE '%' || :query || '%')")
     suspend fun searchByFolder(folder: Folder, query: String): List<TaskEntity>
