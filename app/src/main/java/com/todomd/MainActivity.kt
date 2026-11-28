@@ -107,6 +107,24 @@ class MainActivity : Activity() {
         root.addView(bar)
 
         setContentView(root)
+
+        savedInstanceState?.let { b ->
+            undoId = b.getString("undo_id")
+            if (b.getBoolean("undo_visible", false) && undoId != null) {
+                undoText.text = b.getString("undo_text", "Задача завершена")
+                undoBar.visibility = View.VISIBLE
+                undoBar.postDelayed(hideUndo, 6000)
+            }
+            b.getString("input_text")?.let { input.setText(it) }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("undo_id", undoId)
+        outState.putString("undo_text", undoText.text.toString())
+        outState.putBoolean("undo_visible", undoBar.visibility == View.VISIBLE)
+        outState.putString("input_text", input.text.toString())
     }
 
     override fun onResume() {

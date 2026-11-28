@@ -28,18 +28,17 @@ class Repeat(
             RUnit.MONTH -> from.plusMonths(n)
             RUnit.YEAR -> from.plusYears(n)
             RUnit.WEEK -> {
-                if (days.isEmpty()) {
+                val validDays = days.filter { it in 1..7 }.toSet()
+                if (validDays.isEmpty()) {
                     from.plusWeeks(n)
                 } else {
-                    // следующий выбранный день в этой же неделе (пн–вс)
                     var d = from.plusDays(1)
                     while (d.dayOfWeek.value > from.dayOfWeek.value) {
-                        if (d.dayOfWeek.value in days) return d
+                        if (d.dayOfWeek.value in validDays) return d
                         d = d.plusDays(1)
                     }
-                    // иначе — первая отмеченная дата через interval недель
                     var m = from.minusDays((from.dayOfWeek.value - 1).toLong()).plusWeeks(n)
-                    while (m.dayOfWeek.value !in days) m = m.plusDays(1)
+                    while (m.dayOfWeek.value !in validDays) m = m.plusDays(1)
                     m
                 }
             }

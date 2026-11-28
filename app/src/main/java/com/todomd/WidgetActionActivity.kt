@@ -18,7 +18,11 @@ class WidgetActionActivity : Activity() {
                 "done" -> store.complete(id)
                 "restore" -> store.restore(id)
                 "star" -> store.toggleStar(id)
-                "open" -> startActivity(Intent(this, TaskActivity::class.java).putExtra("id", id))
+                "open" -> startActivity(
+                    Intent(this, TaskActivity::class.java)
+                        .putExtra("id", id)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
         }
         finish()

@@ -105,7 +105,10 @@ object Md {
                 Repeat(
                     unit = RUnit.valueOf(u.uppercase()),
                     interval = (meta["repeat_interval"]?.toIntOrNull() ?: 1).coerceAtLeast(1),
-                    days = meta["repeat_days"]?.split(',')?.mapNotNull { it.trim().toIntOrNull() }?.toSet()
+                    days = meta["repeat_days"]?.split(',')
+                        ?.mapNotNull { it.trim().toIntOrNull() }
+                        ?.filter { it in 1..7 }
+                        ?.toSet()
                         ?: emptySet(),
                     until = meta["repeat_until"]?.let { LocalDate.parse(it) },
                     count = meta["repeat_count"]?.toIntOrNull()

@@ -40,14 +40,29 @@ class TaskActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = Store(this)
 
-        val found = intent.getStringExtra("id")?.let { store.find(it) }
+        val taskId = savedInstanceState?.getString("task_id") ?: intent.getStringExtra("id")
+        val found = taskId?.let { store.find(it) }
         if (found != null) {
             task = found.first
             folder = found.second
             saved = true
         } else {
-            task = Task(newId(), "")
+            task = Task(taskId ?: newId(), "")
             if (intent.getBooleanExtra("today", false)) task.due = LocalDate.now()
+        }
+
+        savedInstanceState?.let { bundle ->
+            bundle.getString("draft_title")?.let { task.title = it }
+            bundle.getString("draft_note")?.let { task.note = it }
+            saved = bundle.getBoolean("saved", saved)
+            val stepsText = bundle.getStringArrayList("steps_text")
+            val stepsDone = bundle.getBooleanArray("steps_done")
+            if (stepsText != null && stepsDone != null && found == null) {
+                task.steps.clear()
+                for (i in stepsText.indices) {
+                    task.steps.add(Step(stepsText[i], stepsDone.getOrElse(i) { false }))
+                }
+            }
         }
         window.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
@@ -294,7 +309,7 @@ class TaskActivity : Activity() {
 
     private fun collect() {
         val t = titleEdit.text.toString().replace('\n', ' ').trim()
-        if (t.isNotEmpty()) task.title = t
+        task.title = if (t.isEmpty() && saved) "Без названия" else t
         task.note = noteEdit.text.toString().trim()
         task.steps.clear()
         for ((s, e) in stepViews) {
@@ -304,6 +319,17 @@ class TaskActivity : Activity() {
                 task.steps.add(s)
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        collect()
+        outState.putString("task_id", task.id)
+        outState.putString("draft_title", titleEdit.text.toString())
+        outState.putString("draft_note", noteEdit.text.toString())
+        outState.putBoolean("saved", saved)
+        outState.putStringArrayList("steps_text", ArrayList(task.steps.map { it.text }))
+        outState.putBooleanArray("steps_done", task.steps.map { it.done }.toBooleanArray())
     }
 
     private fun persist() {
