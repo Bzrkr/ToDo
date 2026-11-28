@@ -101,6 +101,80 @@ fun Context.icon(
     return v
 }
 
+class FlowRow(
+    ctx: Context,
+    private val hGapDp: Int = 6,
+    private val vGapDp: Int = 6
+) : ViewGroup(ctx) {
+    private val hGap = ctx.dp(hGapDp)
+    private val vGap = ctx.dp(vGapDp)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val maxW = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            Int.MAX_VALUE
+        } else {
+            MeasureSpec.getSize(widthMeasureSpec)
+        }
+        val availW = (maxW - paddingLeft - paddingRight).coerceAtLeast(0)
+        var lineW = 0
+        var lineH = 0
+        var totalH = paddingTop + paddingBottom
+        var maxLineW = 0
+
+        val childWSpec = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            widthMeasureSpec
+        } else {
+            MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST)
+        }
+
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == View.GONE) continue
+            measureChild(child, childWSpec, heightMeasureSpec)
+            val cw = child.measuredWidth
+            val ch = child.measuredHeight
+            if (lineW > 0 && lineW + hGap + cw > availW) {
+                maxLineW = maxOf(maxLineW, lineW)
+                totalH += lineH + vGap
+                lineW = cw
+                lineH = ch
+            } else {
+                lineW = if (lineW == 0) cw else lineW + hGap + cw
+                lineH = maxOf(lineH, ch)
+            }
+        }
+        if (lineH > 0) {
+            maxLineW = maxOf(maxLineW, lineW)
+            totalH += lineH
+        }
+        val finalW = resolveSize(maxLineW + paddingLeft + paddingRight, widthMeasureSpec)
+        val finalH = resolveSize(totalH, heightMeasureSpec)
+        setMeasuredDimension(finalW, finalH)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val availW = (r - l - paddingLeft - paddingRight).coerceAtLeast(0)
+        var x = paddingLeft
+        var y = paddingTop
+        var lineH = 0
+
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == View.GONE) continue
+            val cw = child.measuredWidth
+            val ch = child.measuredHeight
+            if (x > paddingLeft && x - paddingLeft + cw > availW) {
+                x = paddingLeft
+                y += lineH + vGap
+                lineH = 0
+            }
+            child.layout(x, y, x + cw, y + ch)
+            x += cw + hGap
+            lineH = maxOf(lineH, ch)
+        }
+    }
+}
+
 fun Context.divider(): View = View(this).apply {
     setBackgroundColor(Pal.DIVIDER)
     layoutParams = LinearLayout.LayoutParams(MATCH, dp(1))

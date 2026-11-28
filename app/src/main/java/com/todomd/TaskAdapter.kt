@@ -1,9 +1,6 @@
 package com.todomd
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.text.SpannableStringBuilder
@@ -11,7 +8,6 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.ImageSpan
-import android.text.style.ReplacementSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -110,6 +106,10 @@ class TaskAdapter(
             setLineSpacing(ctx.dp(3).toFloat(), 1f)
         }
         val sub = ctx.label("", 12f, Pal.DIM, mono = true)
+        val tagFlow = FlowRow(ctx, hGapDp = 6, vGapDp = 5).apply {
+            setPadding(0, ctx.dp(5), 0, ctx.dp(5))
+            visibility = View.GONE
+        }
         val extra = ctx.label("", 11f, Pal.DIM, mono = true)
         val star = ImageView(ctx)
         var task: TaskListItem? = null
@@ -137,16 +137,16 @@ class TaskAdapter(
             }
             star.setOnClickListener { task?.let(onStar) }
 
-            sub.maxLines = 2
+            sub.maxLines = 1
             sub.ellipsize = TextUtils.TruncateAt.END
-            sub.setLineSpacing(ctx.dp(4).toFloat(), 1f)
 
             val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(ctx.dp(8), ctx.dp(8), ctx.dp(8), ctx.dp(4))
+                setPadding(ctx.dp(8), ctx.dp(8), ctx.dp(8), ctx.dp(6))
             }
             col.addView(title)
             col.addView(sub)
+            col.addView(tagFlow, LinearLayout.LayoutParams(MATCH, WRAP))
             col.addView(extra)
 
             card.addView(check)
@@ -194,7 +194,36 @@ class TaskAdapter(
                 }
             }
 
-            sub.text = subline(t)
+            val subText = subline(t)
+            if (subText.isEmpty()) {
+                sub.visibility = View.GONE
+            } else {
+                sub.visibility = View.VISIBLE
+                sub.text = subText
+            }
+
+            if (t.tags.isEmpty()) {
+                tagFlow.visibility = View.GONE
+            } else {
+                tagFlow.visibility = View.VISIBLE
+                for (i in t.tags.indices) {
+                    val pill = if (i < tagFlow.childCount) {
+                        (tagFlow.getChildAt(i) as TextView).apply { visibility = View.VISIBLE }
+                    } else {
+                        ctx.label("", 11.5f, Pal.TAG_TEXT, mono = true).apply {
+                            background = ctx.roundBg(Pal.TAG_BG, 4)
+                            setPadding(ctx.dp(6), ctx.dp(2), ctx.dp(6), ctx.dp(2))
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            tagFlow.addView(this)
+                        }
+                    }
+                    pill.text = "#${t.tags[i]}"
+                }
+                for (i in t.tags.size until tagFlow.childCount) {
+                    tagFlow.getChildAt(i).visibility = View.GONE
+                }
+            }
 
             val c = t.completed
             val snippet = t.matchSnippet
@@ -263,62 +292,7 @@ class TaskAdapter(
             if (sb.isNotEmpty()) sb.append("  ")
             appendCachedIcon(sb, repeatIcon)
         }
-        for (tag in t.tags) {
-            if (sb.isNotEmpty()) sb.append(" ")
-            val label = "#$tag"
-            val start = sb.length
-            sb.append(label)
-            sb.setSpan(TagPillSpan(), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
         return sb
-    }
-
-    private inner class TagPillSpan : ReplacementSpan() {
-        private val padX = ctx.dp(6).toFloat()
-        private val padY = ctx.dp(2).toFloat()
-        private val radius = ctx.dp(4).toFloat()
-        private val rect = RectF()
-
-        override fun getSize(
-            paint: Paint,
-            text: CharSequence,
-            start: Int,
-            end: Int,
-            fm: Paint.FontMetricsInt?
-        ): Int {
-            if (fm != null) {
-                val pfm = paint.fontMetricsInt
-                val py = padY.toInt()
-                fm.ascent = pfm.ascent - py
-                fm.descent = pfm.descent + py
-                fm.top = pfm.top - py
-                fm.bottom = pfm.bottom + py
-            }
-            val w = paint.measureText(text, start, end)
-            return kotlin.math.ceil(w + padX * 2).toInt()
-        }
-
-        override fun draw(
-            canvas: Canvas,
-            text: CharSequence,
-            start: Int,
-            end: Int,
-            x: Float,
-            top: Int,
-            y: Int,
-            bottom: Int,
-            paint: Paint
-        ) {
-            val textW = paint.measureText(text, start, end)
-            val fm = paint.fontMetrics
-            rect.set(x, y + fm.ascent - padY, x + textW + padX * 2, y + fm.descent + padY)
-            val oldColor = paint.color
-            paint.color = Pal.TAG_BG
-            canvas.drawRoundRect(rect, radius, radius, paint)
-            paint.color = Pal.TAG_TEXT
-            canvas.drawText(text, start, end, x + padX, y.toFloat(), paint)
-            paint.color = oldColor
-        }
     }
 
     private fun appendCachedIcon(sb: SpannableStringBuilder, d: Drawable) {

@@ -66,7 +66,7 @@ class MainActivity : Activity() {
     private lateinit var sortRow: LinearLayout
     private lateinit var sortLabel: TextView
     private lateinit var sortResetBtn: View
-    private lateinit var tagScroll: HorizontalScrollView
+    private lateinit var tagSection: LinearLayout
     private lateinit var tagBar: LinearLayout
     private var selectedTag: String? = null
     private lateinit var contentFrame: FrameLayout
@@ -125,7 +125,7 @@ class MainActivity : Activity() {
             onSearchOpen = {
                 barContainer.visibility = View.GONE
                 sortRow.visibility = View.GONE
-                tagScroll.visibility = View.GONE
+                tagSection.visibility = View.GONE
                 undoBar.visibility = View.GONE
                 emptyView.text = "Ничего не найдено"
             },
@@ -175,14 +175,19 @@ class MainActivity : Activity() {
         tagBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(4))
+            setPadding(dp(26), dp(10), dp(16), dp(10))
         }
-        tagScroll = HorizontalScrollView(this).apply {
+        val tagScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            visibility = View.GONE
             addView(tagBar)
         }
-        root.addView(tagScroll, LinearLayout.LayoutParams(MATCH, WRAP))
+        tagSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(tagScroll, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(divider())
+        }
+        root.addView(tagSection, LinearLayout.LayoutParams(MATCH, WRAP))
 
         sortLabel = label("", 13f, Pal.DIM, mono = true).apply {
             setPadding(dp(16), dp(10), dp(8), dp(10))
@@ -566,10 +571,10 @@ class MainActivity : Activity() {
         }
         val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
         if (tags.isEmpty() || isSearching) {
-            tagScroll.visibility = View.GONE
+            tagSection.visibility = View.GONE
             return
         }
-        tagScroll.visibility = View.VISIBLE
+        tagSection.visibility = View.VISIBLE
         tagBar.removeAllViews()
         addTagChip("Все", null)
         for (tag in tags) {
