@@ -1,7 +1,6 @@
 package com.todomd
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -28,7 +27,6 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
@@ -657,7 +655,7 @@ class MainActivity : Activity() {
     private fun restoreDone(t: TaskListItem) {
         searchScope.launch {
             withContext(Dispatchers.IO) { store.restore(t.id) }
-            Toast.makeText(this@MainActivity, "Возвращено в «Запланировано»", Toast.LENGTH_SHORT).show()
+            paperToast("Возвращено в «Запланировано»")
             reload()
         }
     }
@@ -687,17 +685,16 @@ class MainActivity : Activity() {
     }
 
     private fun confirmClearDone() {
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Очистить завершённые?")
-            .setMessage("Все завершённые задачи будут перемещены в корзину.")
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Очистить") { _, _ ->
-                searchScope.launch {
-                    withContext(Dispatchers.IO) { store.trashAllDone() }
-                    reload()
-                }
+        PaperModal.confirm(
+            ctx = this,
+            title = "Очистить завершённые?",
+            message = "Все завершённые задачи будут перемещены в корзину."
+        ) {
+            searchScope.launch {
+                withContext(Dispatchers.IO) { store.trashAllDone() }
+                reload()
             }
-            .show()
+        }
     }
 
     private fun showMenu(anchor: View) {

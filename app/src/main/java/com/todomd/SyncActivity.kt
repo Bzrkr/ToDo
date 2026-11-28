@@ -1,7 +1,6 @@
 package com.todomd
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -11,7 +10,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.Scope
@@ -132,30 +130,23 @@ class SyncActivity : Activity() {
 
     private fun savePassword(pass: String) {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PASSWORD, pass).apply()
-        Toast.makeText(this, "Пароль шифрования сохранён", Toast.LENGTH_SHORT).show()
+        paperToast("Пароль шифрования сохранён")
     }
 
     private fun promptPassword(onReady: ((String) -> Unit)? = null) {
-        val input = EditText(this).apply {
-            hint = "Пароль или кодовая фраза"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setTextColor(Pal.TEXT)
-            setHintTextColor(Pal.DIM)
-            setText(getSavedPassword() ?: "")
-        }
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Пароль шифрования")
-            .setMessage("Используется для сквозного шифрования (AES-256-GCM) при выгрузке и восстановлении.")
-            .setView(input)
-            .setPositiveButton("Сохранить") { _, _ ->
-                val p = input.text.toString()
-                if (p.isNotBlank()) {
-                    savePassword(p)
-                    onReady?.invoke(p)
-                }
+        PaperModal.input(
+            ctx = this,
+            title = "Пароль шифрования",
+            message = "Используется для сквозного шифрования (AES-256-GCM) при выгрузке и восстановлении.",
+            hint = "Пароль или кодовая фраза",
+            initialValue = getSavedPassword() ?: "",
+            isPassword = true
+        ) { p ->
+            if (p.isNotBlank()) {
+                savePassword(p)
+                onReady?.invoke(p)
             }
-            .setNegativeButton("Отмена", null)
-            .show()
+        }
     }
 
     private fun requirePassword(action: (String) -> Unit) {
@@ -188,7 +179,7 @@ class SyncActivity : Activity() {
             val client = GoogleSignIn.getClient(this, GoogleSignInOptions.DEFAULT_SIGN_IN)
             client.signOut().addOnCompleteListener {
                 updateAccountUi()
-                Toast.makeText(this, "Аккаунт отключён", Toast.LENGTH_SHORT).show()
+                paperToast("Аккаунт отключён")
             }
         } else {
             val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
@@ -207,9 +198,9 @@ class SyncActivity : Activity() {
             runCatching {
                 task.result
                 updateAccountUi()
-                Toast.makeText(this, "Google Аккаунт успешно подключён", Toast.LENGTH_SHORT).show()
+                paperToast("Google Аккаунт успешно подключён")
             }.onFailure {
-                Toast.makeText(this, "Не удалось войти: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                paperToast("Не удалось войти: ${it.localizedMessage}", isLong = true)
             }
         }
     }
@@ -217,7 +208,7 @@ class SyncActivity : Activity() {
     private fun uploadToDrive() {
         val account = GoogleSignIn.getLastSignedInAccount(this)
         if (account == null) {
-            Toast.makeText(this, "Сначала подключите Google Аккаунт", Toast.LENGTH_SHORT).show()
+            paperToast("Сначала подключите Google Аккаунт")
             return
         }
         requirePassword { pass ->
@@ -231,10 +222,10 @@ class SyncActivity : Activity() {
                     driveClient.uploadBackup(token, encrypted)
                 }.onSuccess {
                     statusText.text = "Успешно выгружено в Google Drive"
-                    Toast.makeText(this@SyncActivity, "Бэкап сохранён в защищённое облако", Toast.LENGTH_SHORT).show()
+                    paperToast("Бэкап сохранён в защищённое облако")
                 }.onFailure {
                     statusText.text = "Ошибка: ${it.localizedMessage}"
-                    Toast.makeText(this@SyncActivity, "Ошибка: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                    paperToast("Ошибка: ${it.localizedMessage}", isLong = true)
                 }
             }
         }
@@ -243,7 +234,7 @@ class SyncActivity : Activity() {
     private fun downloadFromDrive() {
         val account = GoogleSignIn.getLastSignedInAccount(this)
         if (account == null) {
-            Toast.makeText(this, "Сначала подключите Google Аккаунт", Toast.LENGTH_SHORT).show()
+            paperToast("Сначала подключите Google Аккаунт")
             return
         }
         requirePassword { pass ->
@@ -260,10 +251,10 @@ class SyncActivity : Activity() {
                     SyncPayload.deserializeAndApply(store, json)
                 }.onSuccess { count ->
                     statusText.text = "Успешно восстановлено задач: $count"
-                    Toast.makeText(this@SyncActivity, "Восстановлено $count задач", Toast.LENGTH_SHORT).show()
+                    paperToast("Восстановлено $count задач")
                 }.onFailure {
                     statusText.text = "Ошибка: ${it.localizedMessage}"
-                    Toast.makeText(this@SyncActivity, "Ошибка дешифровки или загрузки: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                    paperToast("Ошибка дешифровки или загрузки: ${it.localizedMessage}", isLong = true)
                 }
             }
         }
@@ -278,9 +269,9 @@ class SyncActivity : Activity() {
                 val file = File(dir, "todomd_backup_${System.currentTimeMillis()}.enc")
                 file.writeBytes(encrypted)
                 statusText.text = "Экспортировано: ${file.name}"
-                Toast.makeText(this, "Файл сохранён:\n${file.absolutePath}", Toast.LENGTH_LONG).show()
+                paperToast("Файл сохранён:\n${file.absolutePath}", isLong = true)
             }.onFailure {
-                Toast.makeText(this, "Ошибка экспорта: ${it.localizedMessage}", Toast.LENGTH_LONG).show()
+                paperToast("Ошибка экспорта: ${it.localizedMessage}", isLong = true)
             }
         }
     }
@@ -289,29 +280,29 @@ class SyncActivity : Activity() {
         val dir = getExternalFilesDir(null) ?: filesDir
         val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".enc") } ?: emptyArray()
         if (files.isEmpty()) {
-            Toast.makeText(this, "Файлы *.enc не найдены в ${dir.name}", Toast.LENGTH_LONG).show()
+            paperToast("Файлы *.enc не найдены в ${dir.name}", isLong = true)
             return
         }
 
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Выберите файл бэкапа")
-            .setItems(files.map { it.name }.toTypedArray()) { _, which ->
-                val selectedFile = files[which]
-                requirePassword { pass ->
-                    runCatching {
-                        val encrypted = selectedFile.readBytes()
-                        val decrypted = CryptoManager.decrypt(encrypted, pass)
-                        val json = String(decrypted, Charsets.UTF_8)
-                        val count = SyncPayload.deserializeAndApply(store, json)
-                        statusText.text = "Импортировано $count задач из ${selectedFile.name}"
-                        Toast.makeText(this, "Восстановлено $count задач", Toast.LENGTH_SHORT).show()
-                    }.onFailure {
-                        Toast.makeText(this, "Не удалось расшифровать: неверный пароль или повреждённый файл", Toast.LENGTH_LONG).show()
-                    }
+        PaperModal.actions(
+            ctx = this,
+            title = "Выберите файл бэкапа",
+            items = files.map { it.name }
+        ) { which ->
+            val selectedFile = files[which]
+            requirePassword { pass ->
+                runCatching {
+                    val encrypted = selectedFile.readBytes()
+                    val decrypted = CryptoManager.decrypt(encrypted, pass)
+                    val json = String(decrypted, Charsets.UTF_8)
+                    val count = SyncPayload.deserializeAndApply(store, json)
+                    statusText.text = "Импортировано $count задач из ${selectedFile.name}"
+                    paperToast("Восстановлено $count задач")
+                }.onFailure {
+                    paperToast("Не удалось расшифровать: неверный пароль или повреждённый файл", isLong = true)
                 }
             }
-            .setNegativeButton("Отмена", null)
-            .show()
+        }
     }
 
     override fun onDestroy() {

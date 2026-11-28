@@ -1,7 +1,5 @@
 package com.todomd
 
-import android.app.AlertDialog
-import android.app.DatePickerDialog
 import android.content.Context
 import android.text.InputFilter
 import android.text.InputType
@@ -120,15 +118,11 @@ object RepeatDialog {
         radios.forEachIndexed { k, r -> r.setOnClickListener { select(k) } }
 
         dateBtn.setOnClickListener {
-            DatePickerDialog(
-                ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert,
-                { _, y, m, d ->
-                    until = LocalDate.of(y, m + 1, d)
-                    dateBtn.text = Fmt.dateFull(until)
-                    select(1)
-                },
-                until.year, until.monthValue - 1, until.dayOfMonth
-            ).show()
+            PaperModal.pickDate(ctx, until) { picked ->
+                until = picked
+                dateBtn.text = Fmt.dateFull(until)
+                select(1)
+            }
         }
         countEdit.setOnClickListener { select(2) }
         countEdit.setOnFocusChangeListener { _, f -> if (f) select(2) }
@@ -148,28 +142,28 @@ object RepeatDialog {
         col.addView(e2)
         select(endMode)
 
-        val b = AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Повтор задачи")
-            .setView(ScrollView(ctx).also { it.addView(col) })
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Готово") { _, _ ->
-                val u = units[spinner.selectedItemPosition]
-                val interval = (intervalEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
-                val d: Set<Int> = if (u == RUnit.WEEK) {
-                    if (days.isEmpty()) setOf(base.dayOfWeek.value) else days.toSet()
-                } else emptySet()
-                val cnt = (countEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
-                onDone(
-                    Repeat(
-                        unit = u,
-                        interval = interval,
-                        days = d,
-                        until = if (endMode == 1) until else null,
-                        count = if (endMode == 2) cnt else null
-                    )
+        PaperModal.custom(
+            ctx = ctx,
+            title = "Повтор задачи",
+            contentView = ScrollView(ctx).also { it.addView(col) },
+            neutralText = if (cur != null) "Не повторять" else null,
+            onNeutral = { onDone(null) }
+        ) {
+            val u = units[spinner.selectedItemPosition]
+            val interval = (intervalEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+            val d: Set<Int> = if (u == RUnit.WEEK) {
+                if (days.isEmpty()) setOf(base.dayOfWeek.value) else days.toSet()
+            } else emptySet()
+            val cnt = (countEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+            onDone(
+                Repeat(
+                    unit = u,
+                    interval = interval,
+                    days = d,
+                    until = if (endMode == 1) until else null,
+                    count = if (endMode == 2) cnt else null
                 )
-            }
-        if (cur != null) b.setNeutralButton("Не повторять") { _, _ -> onDone(null) }
-        b.show()
+            )
+        }
     }
 }

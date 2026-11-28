@@ -1,7 +1,6 @@
 package com.todomd
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
@@ -142,31 +141,30 @@ class TrashActivity : Activity() {
     }
 
     private fun askAction(t: TaskListItem) {
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(t.title)
-            .setItems(arrayOf("Восстановить", "Удалить навсегда")) { _, which ->
-                uiScope.launch {
-                    withContext(Dispatchers.IO) {
-                        if (which == 0) store.untrash(t.id) else store.deleteForever(t.id)
-                    }
-                    reload()
+        PaperModal.actions(
+            ctx = this,
+            title = t.title,
+            items = listOf("Восстановить", "Удалить навсегда")
+        ) { which ->
+            uiScope.launch {
+                withContext(Dispatchers.IO) {
+                    if (which == 0) store.untrash(t.id) else store.deleteForever(t.id)
                 }
+                reload()
             }
-            .setNegativeButton("Отмена", null)
-            .show()
+        }
     }
 
     private fun confirmEmpty() {
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Очистить корзину?")
-            .setMessage("Файлы будут удалены без возможности восстановления.")
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Очистить") { _, _ ->
-                uiScope.launch {
-                    withContext(Dispatchers.IO) { store.emptyTrash() }
-                    reload()
-                }
+        PaperModal.confirm(
+            ctx = this,
+            title = "Очистить корзину?",
+            message = "Файлы будут удалены без возможности восстановления."
+        ) {
+            uiScope.launch {
+                withContext(Dispatchers.IO) { store.emptyTrash() }
+                reload()
             }
-            .show()
+        }
     }
 }

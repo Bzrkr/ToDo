@@ -2,9 +2,6 @@ package com.todomd
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -20,7 +17,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -294,36 +290,22 @@ class TaskActivity : Activity() {
     }
 
     private fun pickDue() {
-        val d = task.due ?: LocalDate.now()
-        DatePickerDialog(
-            this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
-            { _, y, m, day ->
-                task.due = LocalDate.of(y, m + 1, day)
-                refresh()
-            },
-            d.year, d.monthValue - 1, d.dayOfMonth
-        ).show()
+        PaperModal.pickDate(this, task.due ?: LocalDate.now()) { picked ->
+            task.due = picked
+            refresh()
+        }
     }
 
     private fun pickRemind() {
         val baseDate = task.remindAt?.toLocalDate() ?: task.due ?: LocalDate.now()
         val baseTime = task.remindAt?.toLocalTime() ?: LocalTime.now().plusHours(1).withMinute(0)
-        DatePickerDialog(
-            this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
-            { _, y, m, day ->
-                val pickedDate = LocalDate.of(y, m + 1, day)
-                TimePickerDialog(
-                    this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
-                    { _, hour, minute ->
-                        task.remindAt = LocalDateTime.of(pickedDate, LocalTime.of(hour, minute))
-                        refresh()
-                        ensureNotificationPermission()
-                    },
-                    baseTime.hour, baseTime.minute, true
-                ).show()
-            },
-            baseDate.year, baseDate.monthValue - 1, baseDate.dayOfMonth
-        ).show()
+        PaperModal.pickDate(this, baseDate) { pickedDate ->
+            PaperModal.pickTime(this, baseTime) { pickedTime ->
+                task.remindAt = LocalDateTime.of(pickedDate, pickedTime)
+                refresh()
+                ensureNotificationPermission()
+            }
+        }
     }
 
     private fun ensureNotificationPermission() {
@@ -343,11 +325,7 @@ class TaskActivity : Activity() {
         if (requestCode == 101 &&
             grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED
         ) {
-            Toast.makeText(
-                this,
-                "Разрешите уведомления в настройках, чтобы получать напоминания",
-                Toast.LENGTH_LONG
-            ).show()
+            paperToast("Разрешите уведомления в настройках, чтобы получать напоминания", isLong = true)
         }
     }
 
@@ -355,53 +333,35 @@ class TaskActivity : Activity() {
         uiScope.launch {
             val knownTags = store.allTags()
             val currentTags = Tags.extract(titleEdit.text.toString(), noteEdit.text.toString()).toMutableSet()
-            val allOptions = (knownTags + currentTags).distinct().sorted().toMutableList()
-
-            val container = LinearLayout(this@TaskActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(20), dp(12), dp(20), dp(4))
-            }
-            val tagInput = EditText(this@TaskActivity).apply {
-                hint = "Новый тег (например: работа)"
-                setSingleLine(true)
-                setTextColor(Pal.TEXT)
-                setHintTextColor(Pal.SYNTAX)
-                inputType = InputType.TYPE_CLASS_TEXT
-            }
-            container.addView(tagInput)
-
+            val allOptions = (knownTags + currentTags).distinct().sorted()
             val checked = BooleanArray(allOptions.size) { i -> allOptions[i] in currentTags }
-            val labels = allOptions.map { "#$it" }.toTypedArray()
+            val labels = allOptions.map { "#$it" }
 
-            val builder = AlertDialog.Builder(this@TaskActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Теги")
-                .setView(container)
-                .setNegativeButton("Отмена", null)
-                .setPositiveButton("Готово") { _, _ ->
-                    val nextTags = linkedSetOf<String>()
-                    for (i in allOptions.indices) {
-                        if (checked[i]) nextTags.add(allOptions[i])
-                    }
-                    val typed = tagInput.text.toString()
-                        .split(',', ' ')
-                        .map { it.trim().removePrefix("#").lowercase() }
-                        .filter { it.isNotEmpty() && it[0].isLetter() }
-                    nextTags.addAll(typed)
+            PaperModal.multiChoice(
+                ctx = this@TaskActivity,
+                title = "Теги",
+                options = labels,
+                checked = checked,
+                inputHint = "Новый тег (например: работа)"
+            ) { typedText ->
+                val nextTags = linkedSetOf<String>()
+                for (i in allOptions.indices) {
+                    if (checked[i]) nextTags.add(allOptions[i])
+                }
+                val typed = typedText
+                    .split(',', ' ')
+                    .map { it.trim().removePrefix("#").lowercase() }
+                    .filter { it.isNotEmpty() && it[0].isLetter() }
+                nextTags.addAll(typed)
 
-                    for (old in currentTags) {
-                        if (old !in nextTags) removeTagFromEditors(old)
-                    }
-                    for (added in nextTags) {
-                        if (added !in currentTags) addTagToNote(added)
-                    }
-                    refresh()
+                for (old in currentTags) {
+                    if (old !in nextTags) removeTagFromEditors(old)
                 }
-            if (labels.isNotEmpty()) {
-                builder.setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                    checked[which] = isChecked
+                for (added in nextTags) {
+                    if (added !in currentTags) addTagToNote(added)
                 }
+                refresh()
             }
-            builder.show()
         }
     }
 
