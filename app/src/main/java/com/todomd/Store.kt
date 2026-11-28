@@ -38,6 +38,9 @@ class Store(context: Context) {
         @Volatile
         private var dirsReady = false
 
+        @Volatile
+        private var tagsBackfilled = false
+
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
@@ -47,6 +50,7 @@ class Store(context: Context) {
             dirsReady = true
         }
         migrateFromFilesIfNeeded()
+        backfillTagsIfNeeded()
     }
 
     fun dir(f: Folder): File = dirs.getValue(f)
@@ -77,6 +81,26 @@ class Store(context: Context) {
         }
     }
 
+    private fun backfillTagsIfNeeded() {
+        if (tagsBackfilled) return
+        tagsBackfilled = true
+        val prefs = app.getSharedPreferences("todomd_meta", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("tags_backfilled_v1", false)) return
+        widgetScope.launch {
+            runCatching {
+                val all = dao.getAll()
+                val updated = all.mapNotNull { e ->
+                    val computed = Tags.extract(e.title, e.note).joinToString(",")
+                    if (computed != e.tagsRaw) e.copy(tagsRaw = computed) else null
+                }
+                if (updated.isNotEmpty()) {
+                    dao.insertAll(updated)
+                }
+                prefs.edit().putBoolean("tags_backfilled_v1", true).apply()
+            }
+        }
+    }
+
     fun all(f: Folder): List<Task> =
         runBlocking(Dispatchers.IO) {
             dao.getByFolder(f).map { it.toTask() }
@@ -93,6 +117,13 @@ class Store(context: Context) {
 
     suspend fun tabCounts(): TabCounts = withContext(Dispatchers.IO) {
         dao.getTabCounts()
+    }
+
+    suspend fun allTags(): List<String> = withContext(Dispatchers.IO) {
+        dao.getAllTagsRaw()
+            .flatMap { Tags.parseRaw(it) }
+            .distinct()
+            .sorted()
     }
 
     suspend fun widgetItems(done: Boolean, limit: Int = 50): List<TaskListItem> = withContext(Dispatchers.IO) {
@@ -146,6 +177,7 @@ class Store(context: Context) {
                 hasRepeat = row.hasRepeat,
                 stepsDone = done,
                 stepsTotal = total,
+                tags = Tags.parseRaw(row.tagsRaw),
                 matchSnippet = snippet
             )
             matched.add(item to row.title.startsWith(q, ignoreCase = true))
@@ -182,7 +214,8 @@ class Store(context: Context) {
             completed = completed,
             hasRepeat = hasRepeat,
             stepsDone = done,
-            stepsTotal = total
+            stepsTotal = total,
+            tags = Tags.parseRaw(tagsRaw)
         )
     }
 

@@ -109,5 +109,6 @@ data class TaskListItem(
     val hasRepeat: Boolean = false,
     val stepsDone: Int = 0,
     val stepsTotal: Int = 0,
+    val tags: List<String> = emptyList(),
     val matchSnippet: String? = null
 )

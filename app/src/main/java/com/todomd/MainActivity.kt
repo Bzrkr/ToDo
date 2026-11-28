@@ -24,6 +24,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.AbsListView
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -63,6 +64,9 @@ class MainActivity : Activity() {
     private lateinit var sortRow: LinearLayout
     private lateinit var sortLabel: TextView
     private lateinit var sortResetBtn: View
+    private lateinit var tagScroll: HorizontalScrollView
+    private lateinit var tagBar: LinearLayout
+    private var selectedTag: String? = null
     private lateinit var contentFrame: FrameLayout
     private lateinit var emptyView: TextView
     private lateinit var searchHeader: SearchableHeader
@@ -116,6 +120,7 @@ class MainActivity : Activity() {
             onSearchOpen = {
                 barContainer.visibility = View.GONE
                 sortRow.visibility = View.GONE
+                tagScroll.visibility = View.GONE
                 undoBar.visibility = View.GONE
                 emptyView.text = "Ничего не найдено"
             },
@@ -161,6 +166,18 @@ class MainActivity : Activity() {
         }
         root.addView(tabBar)
         root.addView(divider())
+
+        tagBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+        }
+        tagScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(tagBar)
+        }
+        root.addView(tagScroll, LinearLayout.LayoutParams(MATCH, WRAP))
 
         sortLabel = label("", 13f, Pal.DIM, mono = true).apply {
             setPadding(dp(16), dp(10), dp(8), dp(10))
@@ -353,6 +370,7 @@ class MainActivity : Activity() {
         savedInstanceState?.let { b ->
             currentTab = Tab.values().getOrElse(b.getInt("tab", 0)) { Tab.PLANNED }
             sort = b.getInt("sort", 0)
+            selectedTag = b.getString("selected_tag")
             undoId = b.getString("undo_id")
             if (b.getBoolean("undo_visible", false) && undoId != null) {
                 undoText.text = b.getString("undo_text", "Задача завершена")
@@ -375,6 +393,7 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", currentTab.ordinal)
         outState.putInt("sort", sort)
+        outState.putString("selected_tag", selectedTag)
         outState.putString("undo_id", undoId)
         outState.putString("undo_text", undoText.text.toString())
         outState.putBoolean("undo_visible", undoBar.visibility == View.VISIBLE)
@@ -479,22 +498,29 @@ class MainActivity : Activity() {
         val tabSnapshot = currentTab
         loadJob = searchScope.launch {
             try {
+                val activeTag = selectedTag
                 when (tabSnapshot) {
                     Tab.PLANNED -> {
-                        val items = store.plannedListItems()
+                        val all = store.plannedListItems()
+                        updateTagBar(all)
+                        val items = if (activeTag != null) all.filter { activeTag in it.tags } else all
                         adapter.set(items, "")
                         hasMore = false
                     }
                     Tab.STARRED -> {
-                        val items = store.plannedListItems().filter { it.starred }
+                        val all = store.plannedListItems().filter { it.starred }
+                        updateTagBar(all)
+                        val items = if (activeTag != null) all.filter { activeTag in it.tags } else all
                         adapter.set(items, "")
                         hasMore = false
                     }
                     Tab.DONE -> {
-                        val items = store.doneListItems(sort, PAGE_SIZE, 0)
+                        val all = store.doneListItems(sort, PAGE_SIZE, 0)
+                        updateTagBar(all)
+                        val items = if (activeTag != null) all.filter { activeTag in it.tags } else all
                         adapter.set(items, "")
-                        loadedCount = items.size
-                        hasMore = items.size == PAGE_SIZE
+                        loadedCount = all.size
+                        hasMore = all.size == PAGE_SIZE
                     }
                 }
             } finally {
@@ -505,13 +531,57 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateTagBar(items: List<TaskListItem>) {
+        val tags = items.flatMap { it.tags }.distinct().sorted()
+        if (selectedTag != null && selectedTag !in tags) {
+            selectedTag = null
+        }
+        val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
+        if (tags.isEmpty() || isSearching) {
+            tagScroll.visibility = View.GONE
+            return
+        }
+        tagScroll.visibility = View.VISIBLE
+        tagBar.removeAllViews()
+        addTagChip("Все", null)
+        for (tag in tags) {
+            addTagChip("#$tag", tag)
+        }
+    }
+
+    private fun addTagChip(text: String, tagValue: String?) {
+        val active = selectedTag == tagValue
+        val chip = label(
+            text = text,
+            sp = 12f,
+            color = if (active) Pal.ACCENT_COLOR else Pal.TAG_TEXT,
+            mono = true
+        ).apply {
+            background = if (active) {
+                roundStrokeBg(Pal.CARD, Pal.ACCENT_COLOR, 1f, 6)
+            } else {
+                roundBg(Pal.TAG_BG, 6)
+            }
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener {
+                selectedTag = if (tagValue != null && selectedTag == tagValue) null else tagValue
+                reload()
+            }
+        }
+        tagBar.addView(chip, LinearLayout.LayoutParams(WRAP, WRAP).apply {
+            marginEnd = dp(6)
+        })
+    }
+
     private fun loadNextPage() {
         if (currentTab != Tab.DONE || isLoading || !hasMore) return
         isLoading = true
         loadJob = searchScope.launch {
             try {
                 val more = store.doneListItems(sort, PAGE_SIZE, loadedCount)
-                adapter.append(more)
+                val activeTag = selectedTag
+                val filtered = if (activeTag != null) more.filter { activeTag in it.tags } else more
+                adapter.append(filtered)
                 loadedCount += more.size
                 hasMore = more.size == PAGE_SIZE
             } finally {
@@ -554,9 +624,11 @@ class MainActivity : Activity() {
     }
 
     private fun addTask() {
-        val text = input.text.toString().trim()
-        if (text.isEmpty()) return
+        val raw = input.text.toString().trim()
+        if (raw.isEmpty()) return
         input.text.clear()
+        val tag = selectedTag
+        val text = if (tag != null && tag !in Tags.extract(raw)) "$raw #$tag" else raw
         val starred = currentTab == Tab.STARRED
         searchScope.launch {
             withContext(Dispatchers.IO) { store.create(text, starred = starred) }

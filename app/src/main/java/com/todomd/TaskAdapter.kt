@@ -1,6 +1,9 @@
 package com.todomd
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.text.SpannableStringBuilder
@@ -8,6 +11,7 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.ImageSpan
+import android.text.style.ReplacementSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -110,8 +114,9 @@ class TaskAdapter(
             }
             star.setOnClickListener { task?.let(onStar) }
 
-            sub.maxLines = 1
+            sub.maxLines = 2
             sub.ellipsize = TextUtils.TruncateAt.END
+            sub.setLineSpacing(ctx.dp(4).toFloat(), 1f)
 
             val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -235,7 +240,62 @@ class TaskAdapter(
             if (sb.isNotEmpty()) sb.append("  ")
             appendCachedIcon(sb, repeatIcon)
         }
+        for (tag in t.tags) {
+            if (sb.isNotEmpty()) sb.append(" ")
+            val label = "#$tag"
+            val start = sb.length
+            sb.append(label)
+            sb.setSpan(TagPillSpan(), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         return sb
+    }
+
+    private inner class TagPillSpan : ReplacementSpan() {
+        private val padX = ctx.dp(6).toFloat()
+        private val padY = ctx.dp(2).toFloat()
+        private val radius = ctx.dp(4).toFloat()
+        private val rect = RectF()
+
+        override fun getSize(
+            paint: Paint,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            fm: Paint.FontMetricsInt?
+        ): Int {
+            if (fm != null) {
+                val pfm = paint.fontMetricsInt
+                val py = padY.toInt()
+                fm.ascent = pfm.ascent - py
+                fm.descent = pfm.descent + py
+                fm.top = pfm.top - py
+                fm.bottom = pfm.bottom + py
+            }
+            val w = paint.measureText(text, start, end)
+            return kotlin.math.ceil(w + padX * 2).toInt()
+        }
+
+        override fun draw(
+            canvas: Canvas,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            x: Float,
+            top: Int,
+            y: Int,
+            bottom: Int,
+            paint: Paint
+        ) {
+            val textW = paint.measureText(text, start, end)
+            val fm = paint.fontMetrics
+            rect.set(x, y + fm.ascent - padY, x + textW + padX * 2, y + fm.descent + padY)
+            val oldColor = paint.color
+            paint.color = Pal.TAG_BG
+            canvas.drawRoundRect(rect, radius, radius, paint)
+            paint.color = Pal.TAG_TEXT
+            canvas.drawText(text, start, end, x + padX, y.toFloat(), paint)
+            paint.color = oldColor
+        }
     }
 
     private fun appendCachedIcon(sb: SpannableStringBuilder, d: Drawable) {

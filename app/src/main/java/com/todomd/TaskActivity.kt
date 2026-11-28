@@ -2,6 +2,7 @@ package com.todomd
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
@@ -23,6 +24,11 @@ import android.widget.Toast
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** Экран задачи: название, подзадачи, срок (календарь), повтор, заметка, время создания/выполнения. */
 class TaskActivity : Activity() {
@@ -43,6 +49,9 @@ class TaskActivity : Activity() {
     private lateinit var remindClear: ImageView
     private lateinit var repText: TextView
     private lateinit var repClear: ImageView
+    private lateinit var tagsText: TextView
+    private lateinit var tagsClear: ImageView
+    private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val stepViews = mutableListOf<Pair<Step, EditText>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -190,6 +199,17 @@ class TaskActivity : Activity() {
                 }
             }
         })
+        content.addView(divider())
+
+        // теги
+        tagsText = label("", 16f, Pal.DIM)
+        tagsClear = icon(R.drawable.ic_close, Pal.DIM) {
+            clearAllTags()
+            refresh()
+        }
+        content.addView(line(R.drawable.ic_tag, tagsText, tagsClear).apply {
+            setOnClickListener { pickTags() }
+        })
 
         // когда выполнена
         val c = task.completed
@@ -266,6 +286,11 @@ class TaskActivity : Activity() {
         repText.text = if (r != null) Fmt.repeat(r) else "Повтор"
         repText.setTextColor(if (r != null) Pal.ACCENT_COLOR else Pal.DIM)
         repClear.visibility = if (r != null) View.VISIBLE else View.GONE
+
+        val tags = Tags.extract(titleEdit.text.toString(), noteEdit.text.toString())
+        tagsText.text = if (tags.isNotEmpty()) tags.joinToString(" ") { "#$it" } else "Добавить тег"
+        tagsText.setTextColor(if (tags.isNotEmpty()) Pal.TAG_TEXT else Pal.DIM)
+        tagsClear.visibility = if (tags.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun pickDue() {
@@ -324,6 +349,78 @@ class TaskActivity : Activity() {
                 Toast.LENGTH_LONG
             ).show()
         }
+    }
+
+    private fun pickTags() {
+        uiScope.launch {
+            val knownTags = store.allTags()
+            val currentTags = Tags.extract(titleEdit.text.toString(), noteEdit.text.toString()).toMutableSet()
+            val allOptions = (knownTags + currentTags).distinct().sorted().toMutableList()
+
+            val container = LinearLayout(this@TaskActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(12), dp(20), dp(4))
+            }
+            val tagInput = EditText(this@TaskActivity).apply {
+                hint = "Новый тег (например: работа)"
+                setSingleLine(true)
+                setTextColor(Pal.TEXT)
+                setHintTextColor(Pal.SYNTAX)
+                inputType = InputType.TYPE_CLASS_TEXT
+            }
+            container.addView(tagInput)
+
+            val checked = BooleanArray(allOptions.size) { i -> allOptions[i] in currentTags }
+            val labels = allOptions.map { "#$it" }.toTypedArray()
+
+            val builder = AlertDialog.Builder(this@TaskActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Теги")
+                .setView(container)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Готово") { _, _ ->
+                    val nextTags = linkedSetOf<String>()
+                    for (i in allOptions.indices) {
+                        if (checked[i]) nextTags.add(allOptions[i])
+                    }
+                    val typed = tagInput.text.toString()
+                        .split(',', ' ')
+                        .map { it.trim().removePrefix("#").lowercase() }
+                        .filter { it.isNotEmpty() && it[0].isLetter() }
+                    nextTags.addAll(typed)
+
+                    for (old in currentTags) {
+                        if (old !in nextTags) removeTagFromEditors(old)
+                    }
+                    for (added in nextTags) {
+                        if (added !in currentTags) addTagToNote(added)
+                    }
+                    refresh()
+                }
+            if (labels.isNotEmpty()) {
+                builder.setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                    checked[which] = isChecked
+                }
+            }
+            builder.show()
+        }
+    }
+
+    private fun addTagToNote(tag: String) {
+        val current = noteEdit.text.toString().trimEnd()
+        val updated = if (current.isEmpty()) "#$tag" else "$current #$tag"
+        noteEdit.setText(updated)
+        noteEdit.setSelection(updated.length)
+    }
+
+    private fun removeTagFromEditors(tag: String) {
+        val regex = Regex("""(^|\s)#${Regex.escape(tag)}(?=\s|$)""", RegexOption.IGNORE_CASE)
+        titleEdit.setText(titleEdit.text.toString().replace(regex, " ").trim().replace(Regex("""\s{2,}"""), " "))
+        noteEdit.setText(noteEdit.text.toString().replace(regex, " ").trim().replace(Regex("""\s{2,}"""), " "))
+    }
+
+    private fun clearAllTags() {
+        val tags = Tags.extract(titleEdit.text.toString(), noteEdit.text.toString())
+        for (tag in tags) removeTagFromEditors(tag)
     }
 
     // ---------- подзадачи ----------
@@ -428,6 +525,11 @@ class TaskActivity : Activity() {
     override fun onPause() {
         super.onPause()
         persist()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        uiScope.cancel()
     }
 
     private fun onTitleCheck() {

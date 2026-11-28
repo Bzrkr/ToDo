@@ -7,6 +7,7 @@ import com.todomd.Folder
 import com.todomd.RUnit
 import com.todomd.Repeat
 import com.todomd.Step
+import com.todomd.Tags
 import com.todomd.Task
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -32,6 +33,7 @@ data class TaskEntity(
     val fromId: String? = null,
     val stepsRaw: String = "",
     val note: String = "",
+    val tagsRaw: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun toTask(): Task {
@@ -80,6 +82,7 @@ data class TaskEntity(
                 fromId = task.from,
                 stepsRaw = formatSteps(task.steps),
                 note = task.note,
+                tagsRaw = Tags.extract(task.title, task.note).joinToString(","),
                 updatedAt = System.currentTimeMillis()
             )
         }
