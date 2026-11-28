@@ -141,6 +141,12 @@ interface TaskDao {
     @Query("DELETE FROM tasks WHERE folder = :folder")
     suspend fun deleteByFolder(folder: Folder)
 
+    @Query("SELECT id FROM tasks WHERE folder = 'TRASH' AND updatedAt < :cutoff")
+    suspend fun getExpiredTrashIds(cutoff: Long): List<String>
+
+    @Query("DELETE FROM tasks WHERE folder = 'TRASH' AND updatedAt < :cutoff")
+    suspend fun deleteExpiredTrash(cutoff: Long): Int
+
     @Query("DELETE FROM tasks WHERE folder = 'PLANNED' AND fromId = :fromId")
     suspend fun deleteGeneratedRepeat(fromId: String)
 

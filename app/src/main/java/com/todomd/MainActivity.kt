@@ -53,6 +53,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PAGE_SIZE = 50
+        const val ACTION_NEW_TASK = "com.todomd.ACTION_NEW_TASK"
+        const val ACTION_NEW_TODAY_TASK = "com.todomd.ACTION_NEW_TODAY_TASK"
     }
 
     private lateinit var store: Store
@@ -391,6 +393,28 @@ class MainActivity : Activity() {
             }
         }
         updateTabChrome()
+        if (savedInstanceState == null) {
+            handleShortcutIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
+    }
+
+    private fun handleShortcutIntent(intent: Intent?) {
+        when (intent?.action) {
+            ACTION_NEW_TASK -> {
+                intent.action = null
+                startActivity(Intent(this, TaskActivity::class.java))
+            }
+            ACTION_NEW_TODAY_TASK -> {
+                intent.action = null
+                startActivity(Intent(this, TaskActivity::class.java).putExtra("today", true))
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

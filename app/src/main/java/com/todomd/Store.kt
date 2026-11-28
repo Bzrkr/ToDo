@@ -41,6 +41,12 @@ class Store(context: Context) {
         @Volatile
         private var tagsBackfilled = false
 
+        @Volatile
+        private var trashCleaned = false
+
+        private const val TRASH_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+        private const val CLEANUP_INTERVAL_MS = 24L * 60 * 60 * 1000
+
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
@@ -51,6 +57,7 @@ class Store(context: Context) {
         }
         migrateFromFilesIfNeeded()
         backfillTagsIfNeeded()
+        autoCleanTrashIfNeeded()
     }
 
     fun dir(f: Folder): File = dirs.getValue(f)
@@ -97,6 +104,29 @@ class Store(context: Context) {
                     dao.insertAll(updated)
                 }
                 prefs.edit().putBoolean("tags_backfilled_v1", true).apply()
+            }
+        }
+    }
+
+    private fun autoCleanTrashIfNeeded() {
+        if (trashCleaned) return
+        trashCleaned = true
+        val prefs = app.getSharedPreferences("todomd_meta", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val lastCleanup = prefs.getLong("last_trash_cleanup", 0L)
+        if (now - lastCleanup < CLEANUP_INTERVAL_MS) return
+        widgetScope.launch {
+            runCatching {
+                val cutoff = now - TRASH_RETENTION_MS
+                val expiredIds = dao.getExpiredTrashIds(cutoff)
+                for (id in expiredIds) {
+                    deleteMdFile(Folder.TRASH, id)
+                    ReminderScheduler.cancel(app, id)
+                }
+                if (expiredIds.isNotEmpty()) {
+                    dao.deleteExpiredTrash(cutoff)
+                }
+                prefs.edit().putLong("last_trash_cleanup", now).apply()
             }
         }
     }
