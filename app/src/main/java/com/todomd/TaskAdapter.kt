@@ -15,13 +15,14 @@ import android.text.style.ReplacementSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.util.Collections
 
 enum class Mode { PLANNED, DONE, TRASH }
 
@@ -30,8 +31,9 @@ class TaskAdapter(
     var mode: Mode,
     private val onCheck: (TaskListItem) -> Unit,
     private val onStar: (TaskListItem) -> Unit,
-    private val onOpen: (TaskListItem) -> Unit
-) : BaseAdapter() {
+    private val onOpen: (TaskListItem) -> Unit,
+    private val onEmptyChanged: ((Boolean) -> Unit)? = null
+) : RecyclerView.Adapter<TaskAdapter.VH>() {
 
     private var items: MutableList<TaskListItem> = mutableListOf()
     private var highlightQuery: String = ""
@@ -56,26 +58,47 @@ class TaskAdapter(
         highlightQuery = query.trim()
         today = LocalDate.now()
         notifyDataSetChanged()
+        onEmptyChanged?.invoke(items.isEmpty())
     }
 
     fun append(more: List<TaskListItem>) {
         if (more.isEmpty()) return
+        val start = items.size
         items.addAll(more)
-        notifyDataSetChanged()
+        notifyItemRangeInserted(start, more.size)
+        onEmptyChanged?.invoke(items.isEmpty())
     }
 
-    override fun getCount() = items.size
-    override fun getItem(position: Int): Any = items[position]
-    override fun getItemId(position: Int) = position.toLong()
+    fun itemAt(position: Int): TaskListItem = items[position]
 
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-        val h = (convertView?.tag as? Holder) ?: Holder()
-        h.bind(items[position])
-        return h.wrap
+    fun removeAt(position: Int): TaskListItem {
+        val removed = items.removeAt(position)
+        notifyItemRemoved(position)
+        onEmptyChanged?.invoke(items.isEmpty())
+        return removed
     }
 
-    private inner class Holder {
-        val wrap = FrameLayout(ctx)
+    fun moveItem(from: Int, to: Int) {
+        if (from == to || from !in items.indices || to !in items.indices) return
+        if (from < to) {
+            for (i in from until to) Collections.swap(items, i, i + 1)
+        } else {
+            for (i in from downTo to + 1) Collections.swap(items, i, i - 1)
+        }
+        notifyItemMoved(from, to)
+    }
+
+    fun currentIds(): List<String> = items.map { it.id }
+
+    override fun getItemCount() = items.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH = VH(FrameLayout(ctx))
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        holder.bind(items[position])
+    }
+
+    inner class VH(val wrap: FrameLayout) : RecyclerView.ViewHolder(wrap) {
         val card = LinearLayout(ctx)
         val check = ImageView(ctx)
         val title = TextView(ctx).apply {
@@ -92,7 +115,7 @@ class TaskAdapter(
         var task: TaskListItem? = null
 
         init {
-            wrap.tag = this
+            wrap.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
             wrap.setPadding(0, 0, 0, 0)
 
             card.orientation = LinearLayout.HORIZONTAL

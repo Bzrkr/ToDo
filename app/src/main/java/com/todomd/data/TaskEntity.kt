@@ -34,6 +34,7 @@ data class TaskEntity(
     val stepsRaw: String = "",
     val note: String = "",
     val tagsRaw: String = "",
+    val sortOrder: Int = 0,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun toTask(): Task {

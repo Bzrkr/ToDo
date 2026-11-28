@@ -375,6 +375,24 @@ class Store(context: Context) {
         save(t, f)
     }
 
+    suspend fun updateSortOrder(orderedIds: List<String>) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        orderedIds.forEachIndexed { index, id ->
+            dao.updateSortOrder(id, index + 1, now)
+        }
+        changed()
+    }
+
+    fun postponeToTomorrow(id: String): Task? {
+        val (t, f) = find(id) ?: return null
+        if (f != Folder.PLANNED) return null
+        val tomorrow = LocalDate.now().plusDays(1)
+        t.due = tomorrow
+        t.remindAt = t.remindAt?.let { LocalDateTime.of(tomorrow, it.toLocalTime()) }
+        save(t, Folder.PLANNED)
+        return t
+    }
+
     fun complete(id: String): Task? {
         val (t, f) = find(id) ?: return null
         if (f != Folder.PLANNED) return null

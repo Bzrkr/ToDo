@@ -5,11 +5,12 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.Gravity
-import android.widget.AbsListView
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ListView
-import android.widget.PopupMenu
+import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,7 @@ import kotlinx.coroutines.withContext
 class TrashActivity : Activity() {
     private lateinit var store: Store
     private lateinit var adapter: TaskAdapter
+    private lateinit var emptyView: TextView
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var loadJob: Job? = null
     private var loadedCount = 0
@@ -45,7 +47,10 @@ class TrashActivity : Activity() {
                 }
             },
             onStar = {},
-            onOpen = { t -> askAction(t) }
+            onOpen = { t -> askAction(t) },
+            onEmptyChanged = { isEmpty ->
+                emptyView.visibility = if (isEmpty) View.VISIBLE else View.GONE
+            }
         )
 
         val root = LinearLayout(this).apply {
@@ -64,31 +69,29 @@ class TrashActivity : Activity() {
             )
         })
 
-        val list = ListView(this).apply {
-            divider = null
-            selector = ColorDrawable(Color.TRANSPARENT)
+        emptyView = label("Корзина пуста", 15f, Pal.SYNTAX).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val lm = LinearLayoutManager(this)
+        val list = RecyclerView(this).apply {
+            layoutManager = lm
             adapter = this@TrashActivity.adapter
-            setOnScrollListener(object : AbsListView.OnScrollListener {
-                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
-                override fun onScroll(
-                    view: AbsListView?,
-                    firstVisibleItem: Int,
-                    visibleItemCount: Int,
-                    totalItemCount: Int
-                ) {
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                    val totalItemCount = lm.itemCount
+                    val lastVisible = lm.findLastVisibleItemPosition()
                     if (!isLoading && hasMore && totalItemCount > 0 &&
-                        firstVisibleItem + visibleItemCount >= totalItemCount - 5
+                        lastVisible >= totalItemCount - 5
                     ) {
                         loadNextPage()
                     }
                 }
             })
         }
-        val empty = label("Корзина пуста", 15f, Pal.SYNTAX).apply { gravity = Gravity.CENTER }
-        list.emptyView = empty
         val frame = FrameLayout(this)
         frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
-        frame.addView(empty, FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         setContentView(root)

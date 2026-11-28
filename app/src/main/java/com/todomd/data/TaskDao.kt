@@ -51,14 +51,14 @@ interface TaskDao {
     @Query(
         "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw, tagsRaw " +
             "FROM tasks WHERE folder = 'PLANNED' " +
-            "ORDER BY (due IS NULL) ASC, due ASC, starred DESC, created ASC"
+            "ORDER BY (sortOrder = 0) ASC, sortOrder ASC, (due IS NULL) ASC, due ASC, starred DESC, created ASC"
     )
     suspend fun getPlannedList(): List<TaskListRow>
 
     @Query(
         "SELECT id, title, due, remindAt, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw, tagsRaw " +
             "FROM tasks WHERE folder = 'PLANNED' " +
-            "ORDER BY (due IS NULL) ASC, due ASC, starred DESC, created ASC " +
+            "ORDER BY (sortOrder = 0) ASC, sortOrder ASC, (due IS NULL) ASC, due ASC, starred DESC, created ASC " +
             "LIMIT :limit"
     )
     suspend fun getPlannedListLimited(limit: Int): List<TaskListRow>
@@ -145,6 +145,9 @@ interface TaskDao {
 
     @Query("UPDATE tasks SET starred = NOT starred, updatedAt = :now WHERE id = :id")
     suspend fun toggleStar(id: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE tasks SET sortOrder = :sortOrder, updatedAt = :now WHERE id = :id")
+    suspend fun updateSortOrder(id: String, sortOrder: Int, now: Long = System.currentTimeMillis())
 
     @Query("SELECT * FROM tasks WHERE folder = :folder AND (title LIKE '%' || :query || '%' OR note LIKE '%' || :query || '%' OR stepsRaw LIKE '%' || :query || '%')")
     suspend fun searchByFolder(folder: Folder, query: String): List<TaskEntity>

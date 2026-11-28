@@ -7,12 +7,11 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
-import android.widget.AbsListView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ListView
-import android.widget.PopupMenu
 import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,7 +63,10 @@ class CompletedActivity : Activity() {
                     reload()
                 }
             },
-            onOpen = { startActivity(Intent(this, TaskActivity::class.java).putExtra("id", it.id)) }
+            onOpen = { startActivity(Intent(this, TaskActivity::class.java).putExtra("id", it.id)) },
+            onEmptyChanged = { isEmpty ->
+                emptyView.visibility = if (isEmpty) View.VISIBLE else View.GONE
+            }
         )
 
         val root = LinearLayout(this).apply {
@@ -118,29 +120,27 @@ class CompletedActivity : Activity() {
             setMargins(dp(16), dp(8), dp(16), dp(8))
         })
 
-        val list = ListView(this).apply {
-            divider = null
-            selector = ColorDrawable(Color.TRANSPARENT)
+        emptyView = label("Пока нет завершённых задач", 15f, Pal.SYNTAX).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val lm = LinearLayoutManager(this)
+        val list = RecyclerView(this).apply {
+            layoutManager = lm
             adapter = this@CompletedActivity.adapter
-            setOnScrollListener(object : AbsListView.OnScrollListener {
-                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
-                override fun onScroll(
-                    view: AbsListView?,
-                    firstVisibleItem: Int,
-                    visibleItemCount: Int,
-                    totalItemCount: Int
-                ) {
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                     val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()
+                    val totalItemCount = lm.itemCount
+                    val lastVisible = lm.findLastVisibleItemPosition()
                     if (!isSearching && !isLoading && hasMore && totalItemCount > 0 &&
-                        firstVisibleItem + visibleItemCount >= totalItemCount - 5
+                        lastVisible >= totalItemCount - 5
                     ) {
                         loadNextPage()
                     }
                 }
             })
         }
-        emptyView = label("Пока нет завершённых задач", 15f, Pal.SYNTAX).apply { gravity = Gravity.CENTER }
-        list.emptyView = emptyView
         val frame = FrameLayout(this)
         frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
         frame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))

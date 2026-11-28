@@ -55,6 +55,7 @@ object PaperModal {
         title: String,
         items: List<String>,
         cancelText: String = "Отмена",
+        onCancel: (() -> Unit)? = null,
         onSelect: (Int) -> Unit
     ) {
         val listCol = LinearLayout(ctx).apply {
@@ -62,6 +63,7 @@ object PaperModal {
             setPadding(0, ctx.dp(4), 0, ctx.dp(4))
         }
         lateinit var dialog: AlertDialog
+        var selected = false
         items.forEachIndexed { index, text ->
             if (index > 0) listCol.addView(ctx.divider())
             val row = ctx.label(text, 15f, Pal.TEXT).apply {
@@ -69,6 +71,7 @@ object PaperModal {
                 background = ctx.ripple()
                 isClickable = true
                 setOnClickListener {
+                    selected = true
                     dialog.dismiss()
                     onSelect(index)
                 }
@@ -83,6 +86,11 @@ object PaperModal {
             negativeText = cancelText,
             onPositive = null
         )
+        if (onCancel != null) {
+            dialog.setOnDismissListener {
+                if (!selected) onCancel()
+            }
+        }
         dialog.show()
     }
 

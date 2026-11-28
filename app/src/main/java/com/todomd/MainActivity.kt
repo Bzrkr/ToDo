@@ -2,9 +2,10 @@ package com.todomd
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.text.SpannableStringBuilder
@@ -20,15 +21,16 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
-import android.widget.AbsListView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,7 +104,10 @@ class MainActivity : Activity() {
                     reload()
                 }
             },
-            onOpen = { openTask(it) }
+            onOpen = { openTask(it) },
+            onEmptyChanged = { isEmpty ->
+                emptyView.visibility = if (isEmpty) View.VISIBLE else View.GONE
+            }
         )
 
         val root = LinearLayout(this).apply {
@@ -198,32 +203,29 @@ class MainActivity : Activity() {
             setMargins(dp(16), dp(8), dp(16), dp(4))
         })
 
-        val list = ListView(this).apply {
-            divider = null
-            selector = ColorDrawable(Color.TRANSPARENT)
+        val lm = LinearLayoutManager(this)
+        val list = RecyclerView(this).apply {
+            layoutManager = lm
             adapter = this@MainActivity.adapter
-            setOnScrollListener(object : AbsListView.OnScrollListener {
-                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
-                override fun onScroll(
-                    view: AbsListView?,
-                    firstVisibleItem: Int,
-                    visibleItemCount: Int,
-                    totalItemCount: Int
-                ) {
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                     val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()
+                    val totalItemCount = lm.itemCount
+                    val lastVisible = lm.findLastVisibleItemPosition()
                     if (currentTab == Tab.DONE && !isSearching && !isLoading && hasMore && totalItemCount > 0 &&
-                        firstVisibleItem + visibleItemCount >= totalItemCount - 5
+                        lastVisible >= totalItemCount - 5
                     ) {
                         loadNextPage()
                     }
                 }
             })
         }
+        attachItemTouchHelper(list)
         emptyView = label(emptyTextFor(currentTab), 15f, Pal.SYNTAX).apply {
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.25f)
+            visibility = View.GONE
         }
-        list.emptyView = emptyView
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         val minSwipeDistance = dp(56)
         val minSwipeVelocity = dp(350)
@@ -235,6 +237,10 @@ class MainActivity : Activity() {
             private var velocityTracker: VelocityTracker? = null
 
             override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
+                if (currentTab != Tab.DONE && !isSearching && adapter.itemCount > 0) {
+                    return false
+                }
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downX = ev.x
@@ -711,5 +717,113 @@ class MainActivity : Activity() {
             startActivity(Intent(this, SyncActivity::class.java))
         }
         showPaperMenu(anchor, items)
+    }
+
+    private fun attachItemTouchHelper(rv: RecyclerView) {
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Pal.TEXT
+            textSize = dp(13).toFloat()
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+
+        val callback = object : ItemTouchHelper.SimpleCallback(
+            ItemTouchHelper.UP or ItemTouchHelper.DOWN,
+            ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT
+        ) {
+            private var dragged = false
+
+            override fun getMovementFlags(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int {
+                val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
+                if (currentTab == Tab.DONE || isSearching) return 0
+                val dragFlags = if (selectedTag == null) ItemTouchHelper.UP or ItemTouchHelper.DOWN else 0
+                return makeMovementFlags(dragFlags, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT)
+            }
+
+            override fun onMove(
+                recyclerView: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder
+            ): Boolean {
+                val from = viewHolder.bindingAdapterPosition
+                val to = target.bindingAdapterPosition
+                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
+                adapter.moveItem(from, to)
+                dragged = true
+                return true
+            }
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                super.onSelectedChanged(viewHolder, actionState)
+                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
+                    viewHolder?.itemView?.setBackgroundColor(Pal.CARD)
+                }
+            }
+
+            override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+                super.clearView(recyclerView, viewHolder)
+                viewHolder.itemView.setBackgroundColor(Color.TRANSPARENT)
+                if (dragged) {
+                    dragged = false
+                    val ids = adapter.currentIds()
+                    searchScope.launch { store.updateSortOrder(ids) }
+                }
+            }
+
+            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
+                val pos = viewHolder.bindingAdapterPosition
+                if (pos == RecyclerView.NO_POSITION) return
+                val item = adapter.itemAt(pos)
+                if (direction == ItemTouchHelper.RIGHT) {
+                    adapter.removeAt(pos)
+                    complete(item)
+                } else {
+                    PaperModal.actions(
+                        ctx = this@MainActivity,
+                        title = item.title,
+                        items = listOf("Перенести на завтра", "Удалить в корзину"),
+                        onCancel = { adapter.notifyItemChanged(pos) }
+                    ) { which ->
+                        searchScope.launch {
+                            withContext(Dispatchers.IO) {
+                                if (which == 0) store.postponeToTomorrow(item.id)
+                                else store.trash(item.id)
+                            }
+                            paperToast(if (which == 0) "Перенесено на завтра" else "Перемещено в корзину")
+                            reload()
+                        }
+                    }
+                }
+            }
+
+            override fun onChildDraw(
+                c: Canvas,
+                recyclerView: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                dX: Float,
+                dY: Float,
+                actionState: Int,
+                isCurrentlyActive: Boolean
+            ) {
+                if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE && dX != 0f) {
+                    val v = viewHolder.itemView
+                    bgPaint.color = if (dX > 0) Pal.SYNC else Pal.ACCENT_COLOR
+                    if (dX > 0) {
+                        c.drawRect(v.left.toFloat(), v.top.toFloat(), v.left + dX, v.bottom.toFloat(), bgPaint)
+                        val label = "Выполнить"
+                        val textY = v.top + (v.height - (textPaint.descent() + textPaint.ascent())) / 2f
+                        c.drawText(label, v.left + dp(20).toFloat(), textY, textPaint)
+                    } else {
+                        c.drawRect(v.right + dX, v.top.toFloat(), v.right.toFloat(), v.bottom.toFloat(), bgPaint)
+                        val label = "Завтра / Корзина"
+                        val w = textPaint.measureText(label)
+                        val textY = v.top + (v.height - (textPaint.descent() + textPaint.ascent())) / 2f
+                        c.drawText(label, v.right - w - dp(20), textY, textPaint)
+                    }
+                }
+                super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionState, isCurrentlyActive)
+            }
+        }
+        ItemTouchHelper(callback).attachToRecyclerView(rv)
     }
 }
