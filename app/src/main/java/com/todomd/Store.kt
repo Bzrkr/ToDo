@@ -7,6 +7,7 @@ import com.todomd.data.TaskEntity
 import com.todomd.data.TaskListRow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -31,10 +32,18 @@ class Store(context: Context) {
     companion object {
         @Volatile
         private var migrated = false
+
+        @Volatile
+        private var dirsReady = false
+
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     init {
-        dirs.values.forEach { it.mkdirs() }
+        if (!dirsReady) {
+            dirs.values.forEach { it.mkdirs() }
+            dirsReady = true
+        }
         migrateFromFilesIfNeeded()
     }
 
@@ -78,6 +87,15 @@ class Store(context: Context) {
 
     suspend fun plannedListItems(): List<TaskListItem> = withContext(Dispatchers.IO) {
         dao.getPlannedList().map { it.toListItem() }
+    }
+
+    suspend fun widgetItems(done: Boolean, limit: Int = 50): List<TaskListItem> = withContext(Dispatchers.IO) {
+        val rows = if (done) {
+            dao.getDoneListByCompleted(limit, 0)
+        } else {
+            dao.getPlannedListLimited(limit)
+        }
+        rows.map { it.toListItem() }
     }
 
     suspend fun doneListItems(sort: Int, limit: Int, offset: Int): List<TaskListItem> = withContext(Dispatchers.IO) {
@@ -284,11 +302,9 @@ class Store(context: Context) {
 
     private fun changed() {
         TodoWidget.refresh(app)
-        CoroutineScope(Dispatchers.IO).launch {
+        widgetScope.launch {
             runCatching {
-                androidx.glance.appwidget.GlanceAppWidgetManager(app)
-                    .getGlanceIds(com.todomd.glance.TodoGlanceWidget::class.java)
-                    .forEach { com.todomd.glance.TodoGlanceWidget().update(app, it) }
+                com.todomd.glance.TodoGlanceWidget.refreshAll(app)
             }
         }
     }

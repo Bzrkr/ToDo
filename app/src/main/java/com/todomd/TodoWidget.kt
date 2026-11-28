@@ -8,6 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.RemoteViews
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Виджет: список «Запланировано» / «Завершено» (переключается кнопкой ⇅),
@@ -46,6 +52,38 @@ class TodoWidget : AppWidgetProvider() {
     companion object {
         const val ACTION_REFRESH = "com.todomd.REFRESH"
         const val ACTION_SWITCH = "com.todomd.SWITCH"
+        private const val COMPLETE_VISUAL_DELAY_MS = 800L
+
+        private val pendingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val pendingTokens = ConcurrentHashMap<String, Long>()
+
+        fun isPending(id: String): Boolean = pendingTokens.containsKey(id)
+
+        fun toggleStar(context: Context, id: String) {
+            val app = context.applicationContext
+            pendingScope.launch {
+                Store(app).toggleStar(id)
+            }
+        }
+
+        fun toggleComplete(context: Context, id: String, isDone: Boolean) {
+            val app = context.applicationContext
+            if (pendingTokens.remove(id) != null) {
+                refresh(app)
+                return
+            }
+            val token = System.nanoTime()
+            pendingTokens[id] = token
+            refresh(app)
+            pendingScope.launch {
+                delay(COMPLETE_VISUAL_DELAY_MS)
+                if (pendingTokens.remove(id, token)) {
+                    val store = Store(app)
+                    val res = if (isDone) store.restore(id) else store.complete(id)
+                    if (res == null) refresh(app)
+                }
+            }
+        }
 
         private fun prefs(ctx: Context) = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE)
 

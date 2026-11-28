@@ -18,6 +18,7 @@
         android:src="@drawable/ring" />
 
     <LinearLayout
+        android:id="@+id/w_text_col"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"

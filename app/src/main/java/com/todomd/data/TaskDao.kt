@@ -47,6 +47,14 @@ interface TaskDao {
 
     @Query(
         "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
+            "FROM tasks WHERE folder = 'PLANNED' " +
+            "ORDER BY (due IS NULL) ASC, due ASC, starred DESC, created ASC " +
+            "LIMIT :limit"
+    )
+    suspend fun getPlannedListLimited(limit: Int): List<TaskListRow>
+
+    @Query(
+        "SELECT id, title, due, starred, completed, (repeatUnit IS NOT NULL) AS hasRepeat, stepsRaw " +
             "FROM tasks WHERE folder = 'DONE' " +
             "ORDER BY (due IS NULL) ASC, due DESC, (completed IS NULL) ASC, completed DESC " +
             "LIMIT :limit OFFSET :offset"
