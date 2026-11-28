@@ -1,0 +1,97 @@
+package com.todomd
+
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+enum class RUnit { DAY, WEEK, MONTH, YEAR }
+
+class Step(var text: String, var done: Boolean = false)
+
+/**
+ * Правило повтора (как в диалоге «Повтор»): интервал + единица,
+ * для недели — дни недели (1 = пн … 7 = вс), окончание: никогда / дата / после N повторов.
+ */
+class Repeat(
+    var unit: RUnit = RUnit.WEEK,
+    var interval: Int = 1,
+    var days: Set<Int> = emptySet(),
+    var until: LocalDate? = null,
+    var count: Int? = null
+) {
+    fun copy() = Repeat(unit, interval, days, until, count)
+
+    private fun after(from: LocalDate): LocalDate {
+        val n = interval.toLong()
+        return when (unit) {
+            RUnit.DAY -> from.plusDays(n)
+            RUnit.MONTH -> from.plusMonths(n)
+            RUnit.YEAR -> from.plusYears(n)
+            RUnit.WEEK -> {
+                if (days.isEmpty()) {
+                    from.plusWeeks(n)
+                } else {
+                    // следующий выбранный день в этой же неделе (пн–вс)
+                    var d = from.plusDays(1)
+                    while (d.dayOfWeek.value > from.dayOfWeek.value) {
+                        if (d.dayOfWeek.value in days) return d
+                        d = d.plusDays(1)
+                    }
+                    // иначе — первая отмеченная дата через interval недель
+                    var m = from.minusDays((from.dayOfWeek.value - 1).toLong()).plusWeeks(n)
+                    while (m.dayOfWeek.value !in days) m = m.plusDays(1)
+                    m
+                }
+            }
+        }
+    }
+
+    /** Следующая дата после [base], не раньше [today]; null — повторы закончились. */
+    fun nextDate(base: LocalDate, today: LocalDate): LocalDate? {
+        var n = after(base)
+        var guard = 0
+        while (n.isBefore(today) && guard++ < 5000) n = after(n)
+        val u = until
+        if (u != null && n.isAfter(u)) return null
+        val c = count
+        if (c != null && c <= 0) return null
+        return n
+    }
+}
+
+class Task(
+    val id: String,
+    var title: String,
+    var due: LocalDate? = null,
+    var starred: Boolean = false,
+    var repeat: Repeat? = null,
+    var created: LocalDateTime = LocalDateTime.now(),
+    var completed: LocalDateTime? = null,
+    /** id задачи, из которой автоматически создан этот повтор */
+    var from: String? = null,
+    val steps: MutableList<Step> = mutableListOf(),
+    var note: String = ""
+) {
+    /** Новая копия для следующего повтора или null, если повтора нет / он закончился. */
+    fun next(today: LocalDate): Task? {
+        val r = repeat ?: return null
+        val nd = r.nextDate(due ?: today, today) ?: return null
+        val nr = r.copy()
+        val c = nr.count
+        if (c != null) nr.count = c - 1
+        return Task(
+            id = newId(),
+            title = title,
+            due = nd,
+            starred = starred,
+            repeat = nr,
+            from = id,
+            steps = steps.map { Step(it.text, false) }.toMutableList(),
+            note = note
+        )
+    }
+}
+
+private val ID_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
+
+fun newId(): String = LocalDateTime.now().format(ID_FMT) + "-" + (1000..9999).random()

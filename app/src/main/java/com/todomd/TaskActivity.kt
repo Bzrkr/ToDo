@@ -1,0 +1,341 @@
+package com.todomd
+
+import android.app.Activity
+import android.app.DatePickerDialog
+import android.content.Context
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.time.LocalDate
+
+/** Экран задачи: название, подзадачи, срок (календарь), повтор, заметка, время создания/выполнения. */
+class TaskActivity : Activity() {
+    private lateinit var store: Store
+    private lateinit var task: Task
+    private var folder = Folder.PLANNED
+    private var saved = false
+    private var skipSave = false
+
+    private lateinit var checkView: ImageView
+    private lateinit var starView: ImageView
+    private lateinit var titleEdit: EditText
+    private lateinit var noteEdit: EditText
+    private lateinit var stepsBox: LinearLayout
+    private lateinit var dueText: TextView
+    private lateinit var dueClear: ImageView
+    private lateinit var repText: TextView
+    private lateinit var repClear: ImageView
+    private val stepViews = mutableListOf<Pair<Step, EditText>>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(this)
+
+        val found = intent.getStringExtra("id")?.let { store.find(it) }
+        if (found != null) {
+            task = found.first
+            folder = found.second
+            saved = true
+        } else {
+            task = Task(newId(), "")
+            if (intent.getBooleanExtra("today", false)) task.due = LocalDate.now()
+        }
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                (if (saved) 0 else WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        )
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Pal.BG)
+            fitsSystemWindows = true
+        }
+
+        // верхняя строка: ← Задачи
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(icon(R.drawable.ic_back, Pal.TEXT) { finish() })
+        top.addView(label("Задачи", 20f, Pal.TEXT))
+        root.addView(top)
+
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        // ○ название ☆
+        val titleRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        checkView = icon(
+            if (task.completed != null) R.drawable.circle_done else R.drawable.ring, null
+        ) { onTitleCheck() }
+        titleEdit = EditText(this).apply {
+            setText(task.title)
+            setTextColor(Pal.TEXT)
+            setHintTextColor(Pal.DIM)
+            hint = "Название"
+            textSize = 24f
+            background = null
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            strike(task.completed != null)
+        }
+        starView = icon(R.drawable.ic_star, Pal.DIM) {
+            task.starred = !task.starred
+            paintStar()
+        }
+        titleRow.addView(checkView)
+        titleRow.addView(titleEdit, LinearLayout.LayoutParams(0, WRAP, 1f))
+        titleRow.addView(starView)
+        content.addView(titleRow)
+        paintStar()
+
+        // подзадачи
+        stepsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(stepsBox)
+        for (s in task.steps) addStepRow(s, false)
+
+        val addStep = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), 0)
+            background = ripple()
+            isClickable = true
+            setOnClickListener { addNewStep() }
+        }
+        addStep.addView(icon(R.drawable.ic_add, Pal.BLUE))
+        addStep.addView(label("Добавить шаг", 17f, Pal.BLUE).apply { setPadding(dp(8), 0, 0, 0) })
+        content.addView(addStep)
+        content.addView(divider())
+
+        // срок
+        dueText = label("", 17f, Pal.DIM)
+        dueClear = icon(R.drawable.ic_close, Pal.DIM) {
+            task.due = null
+            task.repeat = null
+            refresh()
+        }
+        content.addView(line(R.drawable.ic_event, dueText, dueClear).apply {
+            setOnClickListener { pickDue() }
+        })
+        content.addView(divider())
+
+        // повтор
+        repText = label("", 17f, Pal.DIM)
+        repClear = icon(R.drawable.ic_close, Pal.DIM) {
+            task.repeat = null
+            refresh()
+        }
+        content.addView(line(R.drawable.ic_repeat, repText, repClear).apply {
+            setOnClickListener {
+                RepeatDialog.show(this@TaskActivity, task.repeat, task.due ?: LocalDate.now()) { r ->
+                    task.repeat = r
+                    if (r != null && task.due == null) task.due = LocalDate.now()
+                    refresh()
+                }
+            }
+        })
+
+        // когда выполнена
+        val c = task.completed
+        if (c != null) {
+            content.addView(divider())
+            content.addView(line(R.drawable.ic_check, label("Выполнено: " + Fmt.dateTime(c), 17f, Pal.GREEN), null))
+        }
+        content.addView(divider())
+
+        // заметка
+        noteEdit = EditText(this).apply {
+            setText(task.note)
+            hint = "Добавить заметку"
+            setTextColor(Pal.TEXT)
+            setHintTextColor(Pal.DIM)
+            textSize = 16f
+            background = null
+            gravity = Gravity.TOP
+            minLines = 4
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        content.addView(noteEdit, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        // нижняя панель: Создано … 🗑
+        root.addView(divider())
+        val bottom = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), 0, dp(8), 0)
+        }
+        bottom.addView(label("Создано " + Fmt.created(task.created), 14f, Pal.DIM), LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottom.addView(icon(R.drawable.ic_delete, Pal.DIM) { deleteTask() })
+        root.addView(bottom)
+
+        setContentView(root)
+        refresh()
+        if (!saved) titleEdit.requestFocus()
+    }
+
+    /** Строка «иконка · текст · ✕». */
+    private fun line(iconRes: Int, text: TextView, clear: ImageView?): LinearLayout {
+        val r = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(4), 0)
+            background = ripple()
+            isClickable = true
+        }
+        r.addView(icon(iconRes, Pal.BLUE))
+        text.setPadding(dp(8), dp(14), dp(8), dp(14))
+        r.addView(text, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (clear != null) r.addView(clear)
+        return r
+    }
+
+    private fun paintStar() {
+        starView.setImageResource(if (task.starred) R.drawable.ic_star_filled else R.drawable.ic_star)
+        starView.setColorFilter(if (task.starred) Pal.BLUE else Pal.DIM)
+    }
+
+    private fun refresh() {
+        val d = task.due
+        dueText.text = if (d != null) "Срок: " + Fmt.dueWord(d) else "Добавить срок"
+        dueText.setTextColor(if (d != null) Pal.BLUE else Pal.DIM)
+        dueClear.visibility = if (d != null) View.VISIBLE else View.GONE
+
+        val r = task.repeat
+        repText.text = if (r != null) Fmt.repeat(r) else "Повтор"
+        repText.setTextColor(if (r != null) Pal.BLUE else Pal.DIM)
+        repClear.visibility = if (r != null) View.VISIBLE else View.GONE
+    }
+
+    private fun pickDue() {
+        val d = task.due ?: LocalDate.now()
+        DatePickerDialog(
+            this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
+            { _, y, m, day ->
+                task.due = LocalDate.of(y, m + 1, day)
+                refresh()
+            },
+            d.year, d.monthValue - 1, d.dayOfMonth
+        ).show()
+    }
+
+    // ---------- подзадачи ----------
+
+    private fun addNewStep() {
+        addStepRow(Step(""), true)
+    }
+
+    private fun addStepRow(step: Step, focus: Boolean) {
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), 0, dp(4), 0)
+        }
+        val chk = ImageView(this).apply {
+            setImageResource(if (step.done) R.drawable.circle_done else R.drawable.ring)
+            val p = dp(12)
+            setPadding(p, p, p, p)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        }
+        val edit = EditText(this).apply {
+            setText(step.text)
+            hint = "Шаг"
+            setTextColor(if (step.done) Pal.DIM else Pal.TEXT)
+            setHintTextColor(Pal.DIM)
+            textSize = 16f
+            background = null
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_NEXT
+            strike(step.done)
+            setOnEditorActionListener { v, action, _ ->
+                if (action == EditorInfo.IME_ACTION_NEXT) {
+                    if (v.text.isNotBlank()) addNewStep()
+                    true
+                } else false
+            }
+        }
+        chk.setOnClickListener {
+            step.done = !step.done
+            chk.setImageResource(if (step.done) R.drawable.circle_done else R.drawable.ring)
+            edit.setTextColor(if (step.done) Pal.DIM else Pal.TEXT)
+            edit.strike(step.done)
+        }
+        val del = icon(R.drawable.ic_close, Pal.DIM, 40, 10) {
+            stepsBox.removeView(row)
+            stepViews.removeAll { it.second === edit }
+        }
+        row.addView(chk)
+        row.addView(edit, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(del)
+        stepsBox.addView(row)
+        stepViews.add(step to edit)
+
+        if (focus) {
+            edit.requestFocus()
+            edit.post {
+                (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                    .showSoftInput(edit, 0)
+            }
+        }
+    }
+
+    // ---------- сохранение ----------
+
+    private fun collect() {
+        val t = titleEdit.text.toString().replace('\n', ' ').trim()
+        if (t.isNotEmpty()) task.title = t
+        task.note = noteEdit.text.toString().trim()
+        task.steps.clear()
+        for ((s, e) in stepViews) {
+            val txt = e.text.toString().trim()
+            if (txt.isNotEmpty()) {
+                s.text = txt
+                task.steps.add(s)
+            }
+        }
+    }
+
+    private fun persist() {
+        if (skipSave) return
+        collect()
+        if (task.title.isBlank()) return
+        // задачу могли завершить/удалить из виджета, пока экран был открыт
+        if (saved && !store.exists(task.id, folder)) return
+        store.save(task, folder)
+        saved = true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        persist()
+    }
+
+    private fun onTitleCheck() {
+        persist()
+        if (!saved) return
+        when (folder) {
+            Folder.PLANNED -> store.complete(task.id)
+            Folder.DONE -> store.restore(task.id)
+            else -> {}
+        }
+        skipSave = true
+        finish()
+    }
+
+    private fun deleteTask() {
+        skipSave = true
+        if (saved) store.trash(task.id)
+        finish()
+    }
+}
