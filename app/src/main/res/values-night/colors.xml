@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#141413</color>
+    <color name="surface">#1D1C1A</color>
+    <color name="text_primary">#ECEAE4</color>
+    <color name="text_secondary">#8E8B82</color>
+    <color name="text_tertiary">#5C5A54</color>
+    <color name="text_done">#6E6B63</color>
+    <color name="text_syntax">#5C5A54</color>
+    <color name="tag_bg">#22211E</color>
+    <color name="tag_text">#A8A49B</color>
+    <color name="divider">#2A2926</color>
+    <color name="accent">#E06D53</color>
+    <color name="status_overdue">#E06D53</color>
+    <color name="status_sync">#6B9E78</color>
+    <color name="status_starred">#D48806</color>
+    <color name="star_inactive">#3A3834</color>
+    <color name="ic_bg">#141413</color>
+</resources>

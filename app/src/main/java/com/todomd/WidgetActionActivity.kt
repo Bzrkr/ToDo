@@ -13,12 +13,15 @@ class WidgetActionActivity : Activity() {
         super.onCreate(savedInstanceState)
         val id = intent.getStringExtra("id")
         if (id != null) {
-            val store = Store(this)
             when (intent.getStringExtra("act")) {
-                "done" -> store.complete(id)
-                "restore" -> store.restore(id)
-                "star" -> store.toggleStar(id)
-                "open" -> startActivity(Intent(this, TaskActivity::class.java).putExtra("id", id))
+                "done" -> TodoWidget.toggleComplete(this, id, isDone = false)
+                "restore" -> TodoWidget.toggleComplete(this, id, isDone = true)
+                "star" -> TodoWidget.toggleStar(this, id)
+                "open" -> startActivity(
+                    Intent(this, TaskActivity::class.java)
+                        .putExtra("id", id)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
         }
         finish()

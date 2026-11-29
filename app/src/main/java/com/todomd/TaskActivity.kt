@@ -1,8 +1,10 @@
 package com.todomd
 
+import android.Manifest
 import android.app.Activity
-import android.app.DatePickerDialog
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -16,6 +18,13 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** Экран задачи: название, подзадачи, срок (календарь), повтор, заметка, время создания/выполнения. */
 class TaskActivity : Activity() {
@@ -32,22 +41,50 @@ class TaskActivity : Activity() {
     private lateinit var stepsBox: LinearLayout
     private lateinit var dueText: TextView
     private lateinit var dueClear: ImageView
+    private lateinit var remindText: TextView
+    private lateinit var remindClear: ImageView
     private lateinit var repText: TextView
     private lateinit var repClear: ImageView
+    private lateinit var tagsText: TextView
+    private lateinit var tagsClear: ImageView
+    private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val stepViews = mutableListOf<Pair<Step, EditText>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
 
-        val found = intent.getStringExtra("id")?.let { store.find(it) }
+        val taskId = savedInstanceState?.getString("task_id") ?: intent.getStringExtra("id")
+        val found = taskId?.let { store.find(it) }
         if (found != null) {
             task = found.first
             folder = found.second
             saved = true
         } else {
-            task = Task(newId(), "")
+            task = Task(taskId ?: newId(), "")
             if (intent.getBooleanExtra("today", false)) task.due = LocalDate.now()
+        }
+
+        savedInstanceState?.let { bundle ->
+            bundle.getString("draft_title")?.let { task.title = it }
+            bundle.getString("draft_note")?.let { task.note = it }
+            if (found == null) {
+                bundle.getString("draft_due")?.let {
+                    task.due = runCatching { LocalDate.parse(it) }.getOrNull()
+                }
+                bundle.getString("draft_remind")?.let {
+                    task.remindAt = runCatching { LocalDateTime.parse(it) }.getOrNull()
+                }
+            }
+            saved = bundle.getBoolean("saved", saved)
+            val stepsText = bundle.getStringArrayList("steps_text")
+            val stepsDone = bundle.getBooleanArray("steps_done")
+            if (stepsText != null && stepsDone != null && found == null) {
+                task.steps.clear()
+                for (i in stepsText.indices) {
+                    task.steps.add(Step(stepsText[i], stepsDone.getOrElse(i) { false }))
+                }
+            }
         }
         window.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
@@ -83,10 +120,11 @@ class TaskActivity : Activity() {
         ) { onTitleCheck() }
         titleEdit = EditText(this).apply {
             setText(task.title)
-            setTextColor(Pal.TEXT)
-            setHintTextColor(Pal.DIM)
+            setTextColor(if (task.completed != null) Pal.DONE else Pal.TEXT)
+            setHintTextColor(Pal.SYNTAX)
             hint = "Название"
-            textSize = 24f
+            textSize = 20f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             background = null
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -109,18 +147,18 @@ class TaskActivity : Activity() {
 
         val addStep = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(16), 0, dp(16), 0)
             background = ripple()
             isClickable = true
             setOnClickListener { addNewStep() }
         }
-        addStep.addView(icon(R.drawable.ic_add, Pal.BLUE))
-        addStep.addView(label("Добавить шаг", 17f, Pal.BLUE).apply { setPadding(dp(8), 0, 0, 0) })
+        addStep.addView(icon(R.drawable.ic_add, Pal.ACCENT_COLOR))
+        addStep.addView(label("Добавить шаг", 16f, Pal.ACCENT_COLOR).apply { setPadding(dp(8), 0, 0, 0) })
         content.addView(addStep)
         content.addView(divider())
 
         // срок
-        dueText = label("", 17f, Pal.DIM)
+        dueText = label("", 16f, Pal.DIM)
         dueClear = icon(R.drawable.ic_close, Pal.DIM) {
             task.due = null
             task.repeat = null
@@ -131,8 +169,19 @@ class TaskActivity : Activity() {
         })
         content.addView(divider())
 
+        // напоминание
+        remindText = label("", 16f, Pal.DIM)
+        remindClear = icon(R.drawable.ic_close, Pal.DIM) {
+            task.remindAt = null
+            refresh()
+        }
+        content.addView(line(R.drawable.ic_alarm, remindText, remindClear).apply {
+            setOnClickListener { pickRemind() }
+        })
+        content.addView(divider())
+
         // повтор
-        repText = label("", 17f, Pal.DIM)
+        repText = label("", 16f, Pal.DIM)
         repClear = icon(R.drawable.ic_close, Pal.DIM) {
             task.repeat = null
             refresh()
@@ -146,12 +195,23 @@ class TaskActivity : Activity() {
                 }
             }
         })
+        content.addView(divider())
+
+        // теги
+        tagsText = label("", 16f, Pal.DIM)
+        tagsClear = icon(R.drawable.ic_close, Pal.DIM) {
+            clearAllTags()
+            refresh()
+        }
+        content.addView(line(R.drawable.ic_tag, tagsText, tagsClear).apply {
+            setOnClickListener { pickTags() }
+        })
 
         // когда выполнена
         val c = task.completed
         if (c != null) {
             content.addView(divider())
-            content.addView(line(R.drawable.ic_check, label("Выполнено: " + Fmt.dateTime(c), 17f, Pal.GREEN), null))
+            content.addView(line(R.drawable.ic_check, label("Выполнено: " + Fmt.dateTime(c), 16f, Pal.DIM), null))
         }
         content.addView(divider())
 
@@ -160,11 +220,12 @@ class TaskActivity : Activity() {
             setText(task.note)
             hint = "Добавить заметку"
             setTextColor(Pal.TEXT)
-            setHintTextColor(Pal.DIM)
-            textSize = 16f
+            setHintTextColor(Pal.SYNTAX)
+            textSize = 15f
             background = null
             gravity = Gravity.TOP
             minLines = 4
+            setLineSpacing(0f, 1.25f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
             setPadding(dp(20), dp(14), dp(20), dp(14))
@@ -177,7 +238,7 @@ class TaskActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), 0, dp(8), 0)
         }
-        bottom.addView(label("Создано " + Fmt.created(task.created), 14f, Pal.DIM), LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottom.addView(label("Создано " + Fmt.created(task.created), 12f, Pal.SYNTAX, mono = true), LinearLayout.LayoutParams(0, WRAP, 1f))
         bottom.addView(icon(R.drawable.ic_delete, Pal.DIM) { deleteTask() })
         root.addView(bottom)
 
@@ -190,11 +251,11 @@ class TaskActivity : Activity() {
     private fun line(iconRes: Int, text: TextView, clear: ImageView?): LinearLayout {
         val r = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(4), 0)
+            setPadding(dp(16), 0, dp(4), 0)
             background = ripple()
             isClickable = true
         }
-        r.addView(icon(iconRes, Pal.BLUE))
+        r.addView(icon(iconRes, Pal.DIM))
         text.setPadding(dp(8), dp(14), dp(8), dp(14))
         r.addView(text, LinearLayout.LayoutParams(0, WRAP, 1f))
         if (clear != null) r.addView(clear)
@@ -203,31 +264,123 @@ class TaskActivity : Activity() {
 
     private fun paintStar() {
         starView.setImageResource(if (task.starred) R.drawable.ic_star_filled else R.drawable.ic_star)
-        starView.setColorFilter(if (task.starred) Pal.BLUE else Pal.DIM)
+        starView.setColorFilter(if (task.starred) Pal.STAR else Pal.DIM)
     }
 
     private fun refresh() {
         val d = task.due
         dueText.text = if (d != null) "Срок: " + Fmt.dueWord(d) else "Добавить срок"
-        dueText.setTextColor(if (d != null) Pal.BLUE else Pal.DIM)
+        dueText.setTextColor(if (d != null) Pal.ACCENT_COLOR else Pal.DIM)
         dueClear.visibility = if (d != null) View.VISIBLE else View.GONE
+
+        val rem = task.remindAt
+        remindText.text = if (rem != null) "Напомнить: " + Fmt.reminder(rem) else "Напомнить"
+        remindText.setTextColor(if (rem != null) Pal.ACCENT_COLOR else Pal.DIM)
+        remindClear.visibility = if (rem != null) View.VISIBLE else View.GONE
 
         val r = task.repeat
         repText.text = if (r != null) Fmt.repeat(r) else "Повтор"
-        repText.setTextColor(if (r != null) Pal.BLUE else Pal.DIM)
+        repText.setTextColor(if (r != null) Pal.ACCENT_COLOR else Pal.DIM)
         repClear.visibility = if (r != null) View.VISIBLE else View.GONE
+
+        val tags = Tags.extract(titleEdit.text.toString(), noteEdit.text.toString())
+        tagsText.text = if (tags.isNotEmpty()) tags.joinToString(" ") { "#$it" } else "Добавить тег"
+        tagsText.setTextColor(if (tags.isNotEmpty()) Pal.TAG_TEXT else Pal.DIM)
+        tagsClear.visibility = if (tags.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun pickDue() {
-        val d = task.due ?: LocalDate.now()
-        DatePickerDialog(
-            this, android.R.style.Theme_DeviceDefault_Dialog_Alert,
-            { _, y, m, day ->
-                task.due = LocalDate.of(y, m + 1, day)
+        PaperModal.pickDate(this, task.due ?: LocalDate.now()) { picked ->
+            task.due = picked
+            refresh()
+        }
+    }
+
+    private fun pickRemind() {
+        val baseDate = task.remindAt?.toLocalDate() ?: task.due ?: LocalDate.now()
+        val baseTime = task.remindAt?.toLocalTime() ?: LocalTime.now().plusHours(1).withMinute(0)
+        PaperModal.pickDate(this, baseDate) { pickedDate ->
+            PaperModal.pickTime(this, baseTime) { pickedTime ->
+                task.remindAt = LocalDateTime.of(pickedDate, pickedTime)
                 refresh()
-            },
-            d.year, d.monthValue - 1, d.dayOfMonth
-        ).show()
+                ensureNotificationPermission()
+            }
+        }
+    }
+
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101 &&
+            grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED
+        ) {
+            paperToast("Разрешите уведомления в настройках, чтобы получать напоминания", isLong = true)
+        }
+    }
+
+    private fun pickTags() {
+        uiScope.launch {
+            val knownTags = store.allTags()
+            val currentTags = Tags.extract(titleEdit.text.toString(), noteEdit.text.toString()).toMutableSet()
+            val allOptions = (knownTags + currentTags).distinct().sorted()
+            val checked = BooleanArray(allOptions.size) { i -> allOptions[i] in currentTags }
+            val labels = allOptions.map { "#$it" }
+
+            PaperModal.multiChoice(
+                ctx = this@TaskActivity,
+                title = "Теги",
+                options = labels,
+                checked = checked,
+                inputHint = "Новый тег (например: работа)"
+            ) { typedText ->
+                val nextTags = linkedSetOf<String>()
+                for (i in allOptions.indices) {
+                    if (checked[i]) nextTags.add(allOptions[i])
+                }
+                val typed = typedText
+                    .split(',', ' ')
+                    .map { it.trim().removePrefix("#").lowercase() }
+                    .filter { it.isNotEmpty() && it[0].isLetter() }
+                nextTags.addAll(typed)
+
+                for (old in currentTags) {
+                    if (old !in nextTags) removeTagFromEditors(old)
+                }
+                for (added in nextTags) {
+                    if (added !in currentTags) addTagToNote(added)
+                }
+                refresh()
+            }
+        }
+    }
+
+    private fun addTagToNote(tag: String) {
+        val current = noteEdit.text.toString().trimEnd()
+        val updated = if (current.isEmpty()) "#$tag" else "$current #$tag"
+        noteEdit.setText(updated)
+        noteEdit.setSelection(updated.length)
+    }
+
+    private fun removeTagFromEditors(tag: String) {
+        val regex = Regex("""(^|\s)#${Regex.escape(tag)}(?=\s|$)""", RegexOption.IGNORE_CASE)
+        titleEdit.setText(titleEdit.text.toString().replace(regex, " ").trim().replace(Regex("""\s{2,}"""), " "))
+        noteEdit.setText(noteEdit.text.toString().replace(regex, " ").trim().replace(Regex("""\s{2,}"""), " "))
+    }
+
+    private fun clearAllTags() {
+        val tags = Tags.extract(titleEdit.text.toString(), noteEdit.text.toString())
+        for (tag in tags) removeTagFromEditors(tag)
     }
 
     // ---------- подзадачи ----------
@@ -250,9 +403,9 @@ class TaskActivity : Activity() {
         val edit = EditText(this).apply {
             setText(step.text)
             hint = "Шаг"
-            setTextColor(if (step.done) Pal.DIM else Pal.TEXT)
-            setHintTextColor(Pal.DIM)
-            textSize = 16f
+            setTextColor(if (step.done) Pal.DONE else Pal.TEXT)
+            setHintTextColor(Pal.SYNTAX)
+            textSize = 15f
             background = null
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -268,7 +421,7 @@ class TaskActivity : Activity() {
         chk.setOnClickListener {
             step.done = !step.done
             chk.setImageResource(if (step.done) R.drawable.circle_done else R.drawable.ring)
-            edit.setTextColor(if (step.done) Pal.DIM else Pal.TEXT)
+            edit.setTextColor(if (step.done) Pal.DONE else Pal.TEXT)
             edit.strike(step.done)
         }
         val del = icon(R.drawable.ic_close, Pal.DIM, 40, 10) {
@@ -294,7 +447,7 @@ class TaskActivity : Activity() {
 
     private fun collect() {
         val t = titleEdit.text.toString().replace('\n', ' ').trim()
-        if (t.isNotEmpty()) task.title = t
+        task.title = if (t.isEmpty() && saved) "Без названия" else t
         task.note = noteEdit.text.toString().trim()
         task.steps.clear()
         for ((s, e) in stepViews) {
@@ -304,6 +457,19 @@ class TaskActivity : Activity() {
                 task.steps.add(s)
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        collect()
+        outState.putString("task_id", task.id)
+        outState.putString("draft_title", titleEdit.text.toString())
+        outState.putString("draft_note", noteEdit.text.toString())
+        task.due?.let { outState.putString("draft_due", it.toString()) }
+        task.remindAt?.let { outState.putString("draft_remind", it.toString()) }
+        outState.putBoolean("saved", saved)
+        outState.putStringArrayList("steps_text", ArrayList(task.steps.map { it.text }))
+        outState.putBooleanArray("steps_done", task.steps.map { it.done }.toBooleanArray())
     }
 
     private fun persist() {
@@ -319,6 +485,11 @@ class TaskActivity : Activity() {
     override fun onPause() {
         super.onPause()
         persist()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        uiScope.cancel()
     }
 
     private fun onTitleCheck() {

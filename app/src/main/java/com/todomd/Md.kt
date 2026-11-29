@@ -31,6 +31,9 @@ object Md {
         val sb = StringBuilder()
         sb.append("---\n")
         t.due?.let { sb.append("due: ").append(it.toString()).append('\n') }
+        t.remindAt?.let {
+            sb.append("remind: ").append(it.truncatedTo(ChronoUnit.MINUTES).toString()).append('\n')
+        }
         if (t.starred) sb.append("starred: true\n")
         sb.append("created: ").append(t.created.truncatedTo(ChronoUnit.SECONDS).toString()).append('\n')
         t.completed?.let {
@@ -105,7 +108,10 @@ object Md {
                 Repeat(
                     unit = RUnit.valueOf(u.uppercase()),
                     interval = (meta["repeat_interval"]?.toIntOrNull() ?: 1).coerceAtLeast(1),
-                    days = meta["repeat_days"]?.split(',')?.mapNotNull { it.trim().toIntOrNull() }?.toSet()
+                    days = meta["repeat_days"]?.split(',')
+                        ?.mapNotNull { it.trim().toIntOrNull() }
+                        ?.filter { it in 1..7 }
+                        ?.toSet()
                         ?: emptySet(),
                     until = meta["repeat_until"]?.let { LocalDate.parse(it) },
                     count = meta["repeat_count"]?.toIntOrNull()
@@ -117,6 +123,7 @@ object Md {
             id = id,
             title = title,
             due = meta["due"]?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+            remindAt = meta["remind"]?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() },
             starred = meta["starred"] == "true",
             repeat = repeat,
             created = meta["created"]?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() }

@@ -28,18 +28,17 @@ class Repeat(
             RUnit.MONTH -> from.plusMonths(n)
             RUnit.YEAR -> from.plusYears(n)
             RUnit.WEEK -> {
-                if (days.isEmpty()) {
+                val validDays = days.filter { it in 1..7 }.toSet()
+                if (validDays.isEmpty()) {
                     from.plusWeeks(n)
                 } else {
-                    // следующий выбранный день в этой же неделе (пн–вс)
                     var d = from.plusDays(1)
                     while (d.dayOfWeek.value > from.dayOfWeek.value) {
-                        if (d.dayOfWeek.value in days) return d
+                        if (d.dayOfWeek.value in validDays) return d
                         d = d.plusDays(1)
                     }
-                    // иначе — первая отмеченная дата через interval недель
                     var m = from.minusDays((from.dayOfWeek.value - 1).toLong()).plusWeeks(n)
-                    while (m.dayOfWeek.value !in days) m = m.plusDays(1)
+                    while (m.dayOfWeek.value !in validDays) m = m.plusDays(1)
                     m
                 }
             }
@@ -63,6 +62,7 @@ class Task(
     val id: String,
     var title: String,
     var due: LocalDate? = null,
+    var remindAt: LocalDateTime? = null,
     var starred: Boolean = false,
     var repeat: Repeat? = null,
     var created: LocalDateTime = LocalDateTime.now(),
@@ -79,10 +79,12 @@ class Task(
         val nr = r.copy()
         val c = nr.count
         if (c != null) nr.count = c - 1
+        val nextRemind = remindAt?.let { LocalDateTime.of(nd, it.toLocalTime()) }
         return Task(
             id = newId(),
             title = title,
             due = nd,
+            remindAt = nextRemind,
             starred = starred,
             repeat = nr,
             from = id,
@@ -95,3 +97,18 @@ class Task(
 private val ID_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
 
 fun newId(): String = LocalDateTime.now().format(ID_FMT) + "-" + (1000..9999).random()
+
+/** Облегчённая модель задачи для списков (без текста заметки и списка шагов). */
+data class TaskListItem(
+    val id: String,
+    val title: String,
+    val due: LocalDate? = null,
+    val remindAt: LocalDateTime? = null,
+    val starred: Boolean = false,
+    val completed: LocalDateTime? = null,
+    val hasRepeat: Boolean = false,
+    val stepsDone: Int = 0,
+    val stepsTotal: Int = 0,
+    val tags: List<String> = emptyList(),
+    val matchSnippet: String? = null
+)
