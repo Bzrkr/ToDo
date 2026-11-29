@@ -1,17 +1,17 @@
 package com.todomd
 
+import android.app.AlertDialog
+import android.app.DatePickerDialog
 import android.content.Context
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
+import android.widget.PopupMenu
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import java.time.LocalDate
 
@@ -28,8 +28,8 @@ object RepeatDialog {
             else -> 0
         }
         val days: MutableSet<Int> = (
-            if (cur != null && cur.days.isNotEmpty()) cur.days else setOf(base.dayOfWeek.value)
-            ).toMutableSet()
+                if (cur != null && cur.days.isNotEmpty()) cur.days else setOf(base.dayOfWeek.value)
+                ).toMutableSet()
 
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -44,14 +44,23 @@ object RepeatDialog {
             gravity = Gravity.CENTER
             filters = arrayOf(InputFilter.LengthFilter(3))
         }
-        val spinner = Spinner(ctx).apply {
-            adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, unitNames)
-            setSelection(units.indexOf(cur?.unit ?: RUnit.WEEK))
+        // Единица повтора: кнопка с названием выбранного значения («неделя ▾») и меню выбора.
+        // Вместо Spinner: на тёмной теме он не показывал выбранное значение.
+        var unitIndex = units.indexOf(cur?.unit ?: RUnit.WEEK)
+        val unitBtn = ctx.label("", 14f, Pal.TEXT, true).apply {
+            background = ctx.roundBg(Pal.CHIP, 10)
+            setPadding(ctx.dp(10), ctx.dp(7), ctx.dp(10), ctx.dp(7))
+            setSingleLine(true) // слово не переносится по буквам
         }
+        fun paintUnit() {
+            unitBtn.text = unitNames[unitIndex] + " ▾"
+        }
+        paintUnit()
         val row1 = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        row1.addView(ctx.label("Повторять с интервалом", 15f, Pal.TEXT))
-        row1.addView(intervalEdit, LinearLayout.LayoutParams(ctx.dp(56), WRAP).apply { leftMargin = ctx.dp(10) })
-        row1.addView(spinner, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = ctx.dp(6) })
+        // подпись занимает остаток строки и при нехватке места сжимается/переносится, а кнопка остаётся целой
+        row1.addView(ctx.label("Повторять с интервалом", 14f, Pal.TEXT), LinearLayout.LayoutParams(0, WRAP, 1f))
+        row1.addView(intervalEdit, LinearLayout.LayoutParams(ctx.dp(44), WRAP).apply { leftMargin = ctx.dp(6) })
+        row1.addView(unitBtn, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = ctx.dp(6) })
         col.addView(row1)
 
         // --- дни недели ---
@@ -80,13 +89,18 @@ object RepeatDialog {
         }
         daysBox.addView(chipsRow)
         col.addView(daysBox)
-        daysBox.visibility = if (spinner.selectedItemPosition == 1) View.VISIBLE else View.GONE
-        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                daysBox.visibility = if (pos == 1) View.VISIBLE else View.GONE
+        daysBox.visibility = if (unitIndex == 1) View.VISIBLE else View.GONE
+        unitBtn.setOnClickListener { anchor ->
+            val pm = PopupMenu(ctx, anchor)
+            unitNames.forEachIndexed { i, n -> pm.menu.add(0, i, i, n) }
+            pm.setOnMenuItemClickListener { item ->
+                unitIndex = item.itemId
+                paintUnit()
+                // дни недели нужны только для «неделя»
+                daysBox.visibility = if (unitIndex == 1) View.VISIBLE else View.GONE
+                true
             }
-
-            override fun onNothingSelected(p: AdapterView<*>?) {}
+            pm.show()
         }
 
         // --- окончание ---
@@ -118,11 +132,15 @@ object RepeatDialog {
         radios.forEachIndexed { k, r -> r.setOnClickListener { select(k) } }
 
         dateBtn.setOnClickListener {
-            PaperModal.pickDate(ctx, until) { picked ->
-                until = picked
-                dateBtn.text = Fmt.dateFull(until)
-                select(1)
-            }
+            DatePickerDialog(
+                ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert,
+                { _, y, m, d ->
+                    until = LocalDate.of(y, m + 1, d)
+                    dateBtn.text = Fmt.dateFull(until)
+                    select(1)
+                },
+                until.year, until.monthValue - 1, until.dayOfMonth
+            ).show()
         }
         countEdit.setOnClickListener { select(2) }
         countEdit.setOnFocusChangeListener { _, f -> if (f) select(2) }
@@ -142,28 +160,28 @@ object RepeatDialog {
         col.addView(e2)
         select(endMode)
 
-        PaperModal.custom(
-            ctx = ctx,
-            title = "Повтор задачи",
-            contentView = ScrollView(ctx).also { it.addView(col) },
-            neutralText = if (cur != null) "Не повторять" else null,
-            onNeutral = { onDone(null) }
-        ) {
-            val u = units[spinner.selectedItemPosition]
-            val interval = (intervalEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
-            val d: Set<Int> = if (u == RUnit.WEEK) {
-                if (days.isEmpty()) setOf(base.dayOfWeek.value) else days.toSet()
-            } else emptySet()
-            val cnt = (countEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
-            onDone(
-                Repeat(
-                    unit = u,
-                    interval = interval,
-                    days = d,
-                    until = if (endMode == 1) until else null,
-                    count = if (endMode == 2) cnt else null
+        val b = AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Повтор задачи")
+            .setView(ScrollView(ctx).also { it.addView(col) })
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Готово") { _, _ ->
+                val u = units[unitIndex]
+                val interval = (intervalEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+                val d: Set<Int> = if (u == RUnit.WEEK) {
+                    if (days.isEmpty()) setOf(base.dayOfWeek.value) else days.toSet()
+                } else emptySet()
+                val cnt = (countEdit.text.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+                onDone(
+                    Repeat(
+                        unit = u,
+                        interval = interval,
+                        days = d,
+                        until = if (endMode == 1) until else null,
+                        count = if (endMode == 2) cnt else null
+                    )
                 )
-            )
-        }
+            }
+        if (cur != null) b.setNeutralButton("Не повторять") { _, _ -> onDone(null) }
+        b.show()
     }
 }
