@@ -35,7 +35,8 @@ data class TaskEntity(
     val note: String = "",
     val tagsRaw: String = "",
     val sortOrder: Int = 0,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val listId: String? = null
 ) {
     fun toTask(): Task {
         val repeat = repeatUnit?.let { u ->
@@ -59,7 +60,8 @@ data class TaskEntity(
             completed = completed,
             from = fromId,
             steps = steps,
-            note = note
+            note = note,
+            listId = listId
         )
     }
 
@@ -84,7 +86,8 @@ data class TaskEntity(
                 stepsRaw = formatSteps(task.steps),
                 note = task.note,
                 tagsRaw = Tags.extract(task.title, task.note).joinToString(","),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                listId = task.listId
             )
         }
 

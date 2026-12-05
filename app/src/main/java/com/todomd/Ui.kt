@@ -27,24 +27,32 @@ const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
 object Pal {
-    val BG = Color.parseColor("#141413")
-    val CARD = Color.parseColor("#1D1C1A")
-    val TEXT = Color.parseColor("#ECEAE4")
-    val DIM = Color.parseColor("#8E8B82")
-    val DONE = Color.parseColor("#6E6B63")
-    val SYNTAX = Color.parseColor("#5C5A54")
-    val DIVIDER = Color.parseColor("#2A2926")
-    val ACCENT_COLOR = Color.parseColor("#E06D53")
-    val SYNC = Color.parseColor("#6B9E78")
-    val TAG_BG = Color.parseColor("#22211E")
-    val TAG_TEXT = Color.parseColor("#A8A49B")
-    val STAR = Color.parseColor("#D99B26")
-    val STAR_INACTIVE = Color.parseColor("#3A3834")
+    val BG = Color.parseColor("#111113")
+    val CARD = Color.parseColor("#25262B")
+    val CARD_STROKE = Color.parseColor("#32333A")
+    val CHIP_BG = Color.parseColor("#28292F")
+    val TEXT = Color.parseColor("#FFFFFF")
+    val DIM = Color.parseColor("#8E909A")
+    val DONE = Color.parseColor("#6E707A")
+    val SYNTAX = Color.parseColor("#636570")
+    val DIVIDER = Color.parseColor("#2A2B32")
+    val ACCENT_COLOR = Color.parseColor("#4B6BFF")
+    val SYNC = Color.parseColor("#1FA85B")
+    val TAG_BG = Color.parseColor("#2D2E35")
+    val TAG_TEXT = Color.parseColor("#B4B6C2")
+    val STAR = Color.parseColor("#F43F63")
+    val STAR_INACTIVE = Color.parseColor("#4A4C56")
 
-    val CHIP = CARD
-    val BLUE = Color.parseColor("#5C87E6")
-    val GREEN = SYNC
-    val RED = ACCENT_COLOR
+    val CHIP = CHIP_BG
+    val BLUE = Color.parseColor("#4B6BFF")
+    val ORANGE = Color.parseColor("#F58216")
+    val PINK = Color.parseColor("#F43F63")
+    val GREEN = Color.parseColor("#1FA85B")
+    val RED = Color.parseColor("#F43F63")
+    val NAV_BG = Color.parseColor("#EB222329")
+    val NAV_STROKE = Color.parseColor("#3D3F49")
+    val NAV_ACTIVE = Color.parseColor("#373A4A")
+    val DOT_INACTIVE = Color.parseColor("#3A3C45")
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()

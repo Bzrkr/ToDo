@@ -40,6 +40,7 @@ object Md {
             sb.append("completed: ").append(it.truncatedTo(ChronoUnit.SECONDS).toString()).append('\n')
         }
         t.from?.let { sb.append("from: ").append(it).append('\n') }
+        t.listId?.takeIf { it.isNotBlank() }?.let { sb.append("list: ").append(it).append('\n') }
         t.repeat?.let { r ->
             sb.append("repeat: ").append(r.unit.name.lowercase()).append('\n')
             sb.append("repeat_interval: ").append(r.interval).append('\n')
@@ -131,7 +132,8 @@ object Md {
             completed = meta["completed"]?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() },
             from = meta["from"],
             steps = steps,
-            note = note.toString().trim()
+            note = note.toString().trim(),
+            listId = meta["list"]?.takeIf { it.isNotBlank() }
         )
     }
 }
