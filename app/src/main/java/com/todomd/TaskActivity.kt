@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 /** Экран задачи: название, подзадачи, срок (календарь), повтор, заметка, время создания/выполнения. */
 class TaskActivity : Activity() {
     private lateinit var store: Store
+    private lateinit var listStore: ListStore
     private lateinit var task: Task
     private var folder = Folder.PLANNED
     private var saved = false
@@ -39,6 +40,8 @@ class TaskActivity : Activity() {
     private lateinit var titleEdit: EditText
     private lateinit var noteEdit: EditText
     private lateinit var stepsBox: LinearLayout
+    private lateinit var listText: TextView
+    private lateinit var listClear: ImageView
     private lateinit var dueText: TextView
     private lateinit var dueClear: ImageView
     private lateinit var remindText: TextView
@@ -53,6 +56,7 @@ class TaskActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
+        listStore = ListStore(this)
 
         val taskId = savedInstanceState?.getString("task_id") ?: intent.getStringExtra("id")
         val found = taskId?.let { store.find(it) }
@@ -63,6 +67,8 @@ class TaskActivity : Activity() {
         } else {
             task = Task(taskId ?: newId(), "")
             if (intent.getBooleanExtra("today", false)) task.due = LocalDate.now()
+            if (intent.getBooleanExtra("starred", false)) task.starred = true
+            intent.getStringExtra("list_id")?.takeIf { it.isNotBlank() }?.let { task.listId = it }
         }
 
         savedInstanceState?.let { bundle ->
@@ -155,6 +161,17 @@ class TaskActivity : Activity() {
         addStep.addView(icon(R.drawable.ic_add, Pal.ACCENT_COLOR))
         addStep.addView(label("Добавить шаг", 16f, Pal.ACCENT_COLOR).apply { setPadding(dp(8), 0, 0, 0) })
         content.addView(addStep)
+        content.addView(divider())
+
+        // список
+        listText = label("", 16f, Pal.DIM)
+        listClear = icon(R.drawable.ic_close, Pal.DIM) {
+            task.listId = null
+            refresh()
+        }
+        content.addView(line(R.drawable.ic_inbox, listText, listClear).apply {
+            setOnClickListener { pickList() }
+        })
         content.addView(divider())
 
         // срок
@@ -268,6 +285,11 @@ class TaskActivity : Activity() {
     }
 
     private fun refresh() {
+        val currentList = listStore.findList(task.listId)
+        listText.text = if (currentList != null) "${currentList.icon} ${currentList.name}" else "Список: Входящие"
+        listText.setTextColor(if (currentList != null) Pal.TEXT else Pal.DIM)
+        listClear.visibility = if (currentList != null) View.VISIBLE else View.GONE
+
         val d = task.due
         dueText.text = if (d != null) "Срок: " + Fmt.dueWord(d) else "Добавить срок"
         dueText.setTextColor(if (d != null) Pal.ACCENT_COLOR else Pal.DIM)
@@ -287,6 +309,19 @@ class TaskActivity : Activity() {
         tagsText.text = if (tags.isNotEmpty()) tags.joinToString(" ") { "#$it" } else "Добавить тег"
         tagsText.setTextColor(if (tags.isNotEmpty()) Pal.TAG_TEXT else Pal.DIM)
         tagsClear.visibility = if (tags.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun pickList() {
+        val lists = listStore.getLists()
+        val labels = listOf("Входящие") + lists.map { "${it.icon} ${it.name}" }
+        PaperModal.actions(
+            ctx = this,
+            title = "Выберите список",
+            items = labels
+        ) { which ->
+            task.listId = if (which == 0) null else lists[which - 1].id
+            refresh()
+        }
     }
 
     private fun pickDue() {

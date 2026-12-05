@@ -2,6 +2,7 @@ package com.todomd
 
 import android.content.Context
 import com.todomd.data.AppDatabase
+import com.todomd.data.HomeCounts
 import com.todomd.data.TabCounts
 import com.todomd.data.TaskDao
 import com.todomd.data.TaskEntity
@@ -56,6 +57,7 @@ class Store(context: Context) {
             dirsReady = true
         }
         migrateFromFilesIfNeeded()
+        seedStarterDataIfNeeded()
         backfillTagsIfNeeded()
         autoCleanTrashIfNeeded()
     }
@@ -85,6 +87,52 @@ class Store(context: Context) {
                 }
             }
             migrated = true
+        }
+    }
+
+    private fun seedStarterDataIfNeeded() {
+        val prefs = app.getSharedPreferences("todomd_meta", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("starter_seeded_v1", false)) return
+        runBlocking(Dispatchers.IO) {
+            if (dao.count() == 0) {
+                val today = LocalDate.now()
+                val now = LocalDateTime.now()
+                val plannedTasks = listOf(
+                    // Идеи
+                    Task(newId(), "Концепт поиска", listId = "ideas", created = now.minusDays(4)),
+                    Task(newId(), "Реферальная программа", listId = "ideas", created = now.minusDays(3)),
+                    Task(newId(), "Быстрые виджеты на экран", starred = true, listId = "ideas", created = now.minusDays(2)),
+                    // Запуск приложения
+                    Task(newId(), "Макет главной", due = today.plusDays(1), starred = true, listId = "launch", created = now.minusDays(3)),
+                    Task(newId(), "Прототип", due = today.plusDays(2), listId = "launch", created = now.minusDays(2)),
+                    Task(newId(), "Проверить сборку релиза", listId = "launch", created = now.minusDays(1)),
+                    // Медицина
+                    Task(newId(), "Лор", due = today, remindAt = LocalDateTime.of(today, java.time.LocalTime.of(12, 35)), starred = true, listId = "medicine", created = now.minusDays(2)),
+                    Task(newId(), "Сдать анализы", listId = "medicine", created = now.minusDays(1)),
+                    // Рецепты
+                    Task(newId(), "Круассаны на завтрак", listId = "recipes", created = now.minusDays(3)),
+                    Task(newId(), "Паста с песто и базиликом", listId = "recipes", created = now.minusDays(1)),
+                    // Тренировки
+                    Task(newId(), "Пробежка 5 км", due = today.plusDays(1), listId = "workouts", created = now.minusDays(2)),
+                    Task(newId(), "Растяжка вечером", listId = "workouts", created = now.minusDays(1)),
+                    // Входящие (без списка)
+                    Task(newId(), "Купить проездной", starred = true, created = now.minusHours(8)),
+                    Task(newId(), "Разобрать заметки за неделю", created = now.minusHours(5)),
+                    Task(newId(), "Позвонить родителям", due = today, starred = true, created = now.minusHours(3)),
+                    Task(newId(), "Обновить список покупок", created = now.minusHours(1))
+                )
+                val doneTasks = listOf(
+                    Task(newId(), "Настроить шифрование бэкапа", completed = now.minusDays(1), created = now.minusDays(5)),
+                    Task(newId(), "Проверить напоминания", completed = now.minusHours(14), created = now.minusDays(4)),
+                    Task(newId(), "Оплатить интернет", completed = now.minusHours(6), created = now.minusDays(3))
+                )
+                val entities = plannedTasks.map { TaskEntity.fromTask(it, Folder.PLANNED) } +
+                    doneTasks.map { TaskEntity.fromTask(it, Folder.DONE) }
+                dao.insertAll(entities)
+                plannedTasks.forEach { writeMdFile(it, Folder.PLANNED) }
+                doneTasks.forEach { writeMdFile(it, Folder.DONE) }
+            }
+            prefs.edit().putBoolean("starter_seeded_v1", true).apply()
         }
     }
 
@@ -145,8 +193,39 @@ class Store(context: Context) {
         dao.getPlannedList().map { it.toListItem() }
     }
 
+    suspend fun scheduledListItems(): List<TaskListItem> = withContext(Dispatchers.IO) {
+        dao.getScheduledList().map { it.toListItem() }
+    }
+
+    suspend fun inboxListItems(): List<TaskListItem> = withContext(Dispatchers.IO) {
+        dao.getInboxList().map { it.toListItem() }
+    }
+
+    suspend fun starredListItems(): List<TaskListItem> = withContext(Dispatchers.IO) {
+        dao.getStarredList().map { it.toListItem() }
+    }
+
+    suspend fun listItems(listId: String): List<TaskListItem> = withContext(Dispatchers.IO) {
+        dao.getByListId(listId).map { it.toListItem() }
+    }
+
+    suspend fun clearListAssignment(listId: String) = withContext(Dispatchers.IO) {
+        val affected = dao.getByFolder(Folder.PLANNED).filter { it.listId == listId } +
+            dao.getByFolder(Folder.DONE).filter { it.listId == listId }
+        dao.clearListId(listId)
+        for (e in affected) {
+            val t = e.toTask().apply { this.listId = null }
+            writeMdFile(t, e.folder)
+        }
+        changed()
+    }
+
     suspend fun tabCounts(): TabCounts = withContext(Dispatchers.IO) {
         dao.getTabCounts()
+    }
+
+    suspend fun homeCounts(): HomeCounts = withContext(Dispatchers.IO) {
+        dao.getHomeCounts()
     }
 
     suspend fun allTags(): List<String> = withContext(Dispatchers.IO) {
@@ -208,7 +287,8 @@ class Store(context: Context) {
                 stepsDone = done,
                 stepsTotal = total,
                 tags = Tags.parseRaw(row.tagsRaw),
-                matchSnippet = snippet
+                matchSnippet = snippet,
+                listId = row.listId
             )
             matched.add(item to row.title.startsWith(q, ignoreCase = true))
         }
@@ -245,7 +325,8 @@ class Store(context: Context) {
             hasRepeat = hasRepeat,
             stepsDone = done,
             stepsTotal = total,
-            tags = Tags.parseRaw(tagsRaw)
+            tags = Tags.parseRaw(tagsRaw),
+            listId = listId
         )
     }
 
@@ -393,8 +474,13 @@ class Store(context: Context) {
         changed()
     }
 
-    fun create(title: String, due: LocalDate? = null, starred: Boolean = false): Task {
-        val t = Task(newId(), title.trim(), due, starred = starred)
+    fun create(
+        title: String,
+        due: LocalDate? = null,
+        starred: Boolean = false,
+        listId: String? = null
+    ): Task {
+        val t = Task(newId(), title.trim(), due, starred = starred, listId = listId)
         save(t, Folder.PLANNED)
         return t
     }

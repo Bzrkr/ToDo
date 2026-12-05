@@ -70,7 +70,8 @@ class Task(
     /** id задачи, из которой автоматически создан этот повтор */
     var from: String? = null,
     val steps: MutableList<Step> = mutableListOf(),
-    var note: String = ""
+    var note: String = "",
+    var listId: String? = null
 ) {
     /** Новая копия для следующего повтора или null, если повтора нет / он закончился. */
     fun next(today: LocalDate): Task? {
@@ -89,7 +90,8 @@ class Task(
             repeat = nr,
             from = id,
             steps = steps.map { Step(it.text, false) }.toMutableList(),
-            note = note
+            note = note,
+            listId = listId
         )
     }
 }
@@ -110,5 +112,6 @@ data class TaskListItem(
     val stepsDone: Int = 0,
     val stepsTotal: Int = 0,
     val tags: List<String> = emptyList(),
-    val matchSnippet: String? = null
+    val matchSnippet: String? = null,
+    val listId: String? = null
 )

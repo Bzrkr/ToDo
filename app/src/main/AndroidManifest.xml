@@ -32,6 +32,11 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".TaskListActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".CompletedActivity"
             android:exported="false" />
 
