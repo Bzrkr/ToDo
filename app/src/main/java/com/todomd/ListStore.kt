@@ -13,8 +13,11 @@ data class CustomList(
     val iconBgHex: String,
     val folder: String
 ) {
-    fun badgeColor(): Int = runCatching { Color.parseColor(badgeColorHex) }.getOrDefault(Pal.BLUE)
-    fun iconBgColor(): Int = runCatching { Color.parseColor(iconBgHex) }.getOrDefault(Pal.CARD)
+    private val cachedBadgeColor: Int = runCatching { Color.parseColor(badgeColorHex) }.getOrDefault(Pal.BLUE)
+    private val cachedIconBgColor: Int = runCatching { Color.parseColor(iconBgHex) }.getOrDefault(Pal.CARD)
+
+    fun badgeColor(): Int = cachedBadgeColor
+    fun iconBgColor(): Int = cachedIconBgColor
 }
 
 /**
@@ -28,6 +31,22 @@ class ListStore(context: Context) {
         private const val KEY_FOLDERS = "folders_json"
         private const val KEY_LISTS = "lists_json"
         const val FOLDER_ALL = "Все"
+
+        @Volatile
+        private var instance: ListStore? = null
+
+        fun get(context: Context): ListStore =
+            instance ?: synchronized(this) {
+                instance ?: ListStore(context.applicationContext).also { instance = it }
+            }
+
+        private val cacheLock = Any()
+        @Volatile
+        private var cachedFolders: List<String>? = null
+        @Volatile
+        private var cachedLists: List<CustomList>? = null
+        @Volatile
+        private var cachedListsById: Map<String, CustomList>? = null
 
         val COLOR_PRESETS: List<Pair<String, String>> = listOf(
             "#7A6232" to "#463D25", // warm amber/gold
@@ -56,83 +75,113 @@ class ListStore(context: Context) {
     }
 
     fun getFolders(): List<String> {
-        val raw = prefs.getString(KEY_FOLDERS, null)
-        if (raw.isNullOrBlank()) {
-            val defaults = defaultFolders()
-            saveFolders(defaults)
-            return defaults
-        }
-        return runCatching {
-            val arr = JSONArray(raw)
-            val result = mutableListOf<String>()
-            for (i in 0 until arr.length()) {
-                val s = arr.optString(i).trim()
-                if (s.isNotEmpty() && s != FOLDER_ALL && s !in result) result.add(s)
+        cachedFolders?.let { return it }
+        synchronized(cacheLock) {
+            cachedFolders?.let { return it }
+            val raw = prefs.getString(KEY_FOLDERS, null)
+            val parsed = if (raw.isNullOrBlank()) {
+                val defaults = defaultFolders()
+                persistFolders(defaults)
+                defaults
+            } else {
+                runCatching {
+                    val arr = JSONArray(raw)
+                    val result = ArrayList<String>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotEmpty() && s != FOLDER_ALL && s !in result) result.add(s)
+                    }
+                    if (result.isEmpty()) defaultFolders() else result
+                }.getOrElse { defaultFolders() }
             }
-            if (result.isEmpty()) defaultFolders() else result
-        }.getOrElse { defaultFolders() }
+            cachedFolders = parsed
+            return parsed
+        }
     }
 
     fun addFolder(name: String): Boolean {
         val clean = name.trim()
         if (clean.isEmpty() || clean.equals(FOLDER_ALL, ignoreCase = true)) return false
-        val current = getFolders().toMutableList()
-        if (current.any { it.equals(clean, ignoreCase = true) }) return false
-        current.add(clean)
-        saveFolders(current)
-        return true
+        synchronized(cacheLock) {
+            val current = getFolders().toMutableList()
+            if (current.any { it.equals(clean, ignoreCase = true) }) return false
+            current.add(clean)
+            saveFolders(current)
+            return true
+        }
     }
 
     fun deleteFolder(name: String) {
-        val current = getFolders().filterNot { it == name }
-        saveFolders(current)
-        val fallback = current.firstOrNull() ?: "Работа"
-        val updatedLists = getLists().map {
-            if (it.folder == name) it.copy(folder = fallback) else it
+        synchronized(cacheLock) {
+            val current = getFolders().filterNot { it == name }
+            saveFolders(current)
+            val fallback = current.firstOrNull() ?: "Работа"
+            val updatedLists = getLists().map {
+                if (it.folder == name) it.copy(folder = fallback) else it
+            }
+            saveLists(updatedLists)
         }
-        saveLists(updatedLists)
     }
 
     private fun saveFolders(folders: List<String>) {
+        cachedFolders = folders
+        persistFolders(folders)
+    }
+
+    private fun persistFolders(folders: List<String>) {
         val arr = JSONArray()
         folders.forEach { arr.put(it) }
         prefs.edit().putString(KEY_FOLDERS, arr.toString()).apply()
     }
 
     fun getLists(): List<CustomList> {
-        val raw = prefs.getString(KEY_LISTS, null)
-        if (raw.isNullOrBlank()) {
-            val defaults = defaultLists()
-            saveLists(defaults)
-            return defaults
-        }
-        return runCatching {
-            val arr = JSONArray(raw)
-            val result = mutableListOf<CustomList>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val id = obj.optString("id")
-                val name = obj.optString("name")
-                if (id.isNotBlank() && name.isNotBlank()) {
-                    result.add(
-                        CustomList(
-                            id = id,
-                            name = name,
-                            icon = obj.optString("icon", "💡"),
-                            badgeColorHex = obj.optString("badgeColorHex", "#4B6BFF"),
-                            iconBgHex = obj.optString("iconBgHex", "#243054"),
-                            folder = obj.optString("folder", "Работа")
-                        )
-                    )
-                }
+        cachedLists?.let { return it }
+        synchronized(cacheLock) {
+            cachedLists?.let { return it }
+            val raw = prefs.getString(KEY_LISTS, null)
+            val parsed = if (raw.isNullOrBlank()) {
+                val defaults = defaultLists()
+                persistLists(defaults)
+                defaults
+            } else {
+                runCatching {
+                    val arr = JSONArray(raw)
+                    val result = ArrayList<CustomList>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val id = obj.optString("id")
+                        val name = obj.optString("name")
+                        if (id.isNotBlank() && name.isNotBlank()) {
+                            result.add(
+                                CustomList(
+                                    id = id,
+                                    name = name,
+                                    icon = obj.optString("icon", "💡"),
+                                    badgeColorHex = obj.optString("badgeColorHex", "#4B6BFF"),
+                                    iconBgHex = obj.optString("iconBgHex", "#243054"),
+                                    folder = obj.optString("folder", "Работа")
+                                )
+                            )
+                        }
+                    }
+                    result
+                }.getOrElse { defaultLists() }
             }
-            result
-        }.getOrElse { defaultLists() }
+            cachedLists = parsed
+            cachedListsById = parsed.associateBy { it.id }
+            return parsed
+        }
+    }
+
+    fun getListsById(): Map<String, CustomList> {
+        cachedListsById?.let { return it }
+        getLists()
+        return cachedListsById ?: emptyMap()
     }
 
     fun findList(id: String?): CustomList? {
         if (id.isNullOrBlank()) return null
-        return getLists().firstOrNull { it.id == id }
+        return getListsById()[id]
     }
 
     fun addList(
@@ -141,32 +190,44 @@ class ListStore(context: Context) {
         colorPresetIndex: Int,
         folder: String
     ): CustomList {
-        val preset = COLOR_PRESETS[colorPresetIndex.coerceIn(0, COLOR_PRESETS.lastIndex)]
-        val item = CustomList(
-            id = "list_" + System.currentTimeMillis() + "_" + (100..999).random(),
-            name = name.trim(),
-            icon = icon.ifBlank { "💡" },
-            badgeColorHex = preset.first,
-            iconBgHex = preset.second,
-            folder = folder.ifBlank { getFolders().firstOrNull() ?: "Работа" }
-        )
-        val current = getLists().toMutableList()
-        current.add(item)
-        saveLists(current)
-        return item
+        synchronized(cacheLock) {
+            val preset = COLOR_PRESETS[colorPresetIndex.coerceIn(0, COLOR_PRESETS.lastIndex)]
+            val item = CustomList(
+                id = "list_" + System.currentTimeMillis() + "_" + (100..999).random(),
+                name = name.trim(),
+                icon = icon.ifBlank { "💡" },
+                badgeColorHex = preset.first,
+                iconBgHex = preset.second,
+                folder = folder.ifBlank { getFolders().firstOrNull() ?: "Работа" }
+            )
+            val current = getLists().toMutableList()
+            current.add(item)
+            saveLists(current)
+            return item
+        }
     }
 
     fun updateList(updated: CustomList) {
-        val current = getLists().map { if (it.id == updated.id) updated else it }
-        saveLists(current)
+        synchronized(cacheLock) {
+            val current = getLists().map { if (it.id == updated.id) updated else it }
+            saveLists(current)
+        }
     }
 
     fun deleteList(id: String) {
-        val current = getLists().filterNot { it.id == id }
-        saveLists(current)
+        synchronized(cacheLock) {
+            val current = getLists().filterNot { it.id == id }
+            saveLists(current)
+        }
     }
 
     private fun saveLists(lists: List<CustomList>) {
+        cachedLists = lists
+        cachedListsById = lists.associateBy { it.id }
+        persistLists(lists)
+    }
+
+    private fun persistLists(lists: List<CustomList>) {
         val arr = JSONArray()
         for (l in lists) {
             arr.put(

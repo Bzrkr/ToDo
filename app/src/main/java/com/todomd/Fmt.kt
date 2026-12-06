@@ -18,42 +18,40 @@ object Fmt {
     private val dayNames = arrayOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
 
     /** «вт, 24 нояб.» */
-    fun date(d: LocalDate): String =
-        (if (d.year == LocalDate.now().year) short else long).format(d)
+    fun date(d: LocalDate, today: LocalDate = LocalDate.now()): String =
+        (if (d.year == today.year) short else long).format(d)
 
     fun dateFull(d: LocalDate): String = plainLong.format(d)
 
-    fun dueWord(d: LocalDate): String {
-        val today = LocalDate.now()
-        return when (d) {
-            today -> "сегодня"
-            today.plusDays(1) -> "завтра"
-            today.minusDays(1) -> "вчера"
-            else -> date(d)
-        }
+    fun dueWord(d: LocalDate, today: LocalDate = LocalDate.now()): String = when (d) {
+        today -> "сегодня"
+        today.plusDays(1) -> "завтра"
+        today.minusDays(1) -> "вчера"
+        else -> date(d, today)
     }
 
     /** «28 нояб., 11:02» */
-    fun dateTime(t: LocalDateTime): String =
-        (if (t.year == LocalDateTime.now().year) dt else dtLong).format(t)
+    fun dateTime(t: LocalDateTime, currentYear: Int = LocalDate.now().year): String =
+        (if (t.year == currentYear) dt else dtLong).format(t)
 
-    fun reminder(t: LocalDateTime): String = "${dueWord(t.toLocalDate())}, ${timeFmt.format(t)}"
+    fun reminder(t: LocalDateTime, today: LocalDate = LocalDate.now()): String =
+        "${dueWord(t.toLocalDate(), today)}, ${timeFmt.format(t)}"
 
-    fun reminderShort(t: LocalDateTime): String {
+    fun reminderShort(t: LocalDateTime, today: LocalDate = LocalDate.now()): String {
         val d = t.toLocalDate()
-        val today = LocalDate.now()
-        return if (d == today) timeFmt.format(t) else "${dueWord(d)}, ${timeFmt.format(t)}"
+        return if (d == today) timeFmt.format(t) else "${dueWord(d, today)}, ${timeFmt.format(t)}"
     }
 
     fun created(t: LocalDateTime): String = createdFmt.format(t)
 
     fun ago(t: LocalDateTime): String {
-        val m = Duration.between(t, LocalDateTime.now()).toMinutes()
+        val now = LocalDateTime.now()
+        val m = Duration.between(t, now).toMinutes()
         return when {
             m < 1 -> "несколько секунд назад"
             m < 60 -> "$m мин. назад"
             m < 24 * 60 -> "${m / 60} ч. назад"
-            else -> t.toLocalDate().let { if (it.year == LocalDate.now().year) short.format(it) else long.format(it) }
+            else -> t.toLocalDate().let { if (it.year == now.year) short.format(it) else long.format(it) }
         }
     }
 
@@ -63,9 +61,8 @@ object Fmt {
 
     fun dayMonthUpper(d: LocalDate): String = dayMonthUpperFmt.format(d).uppercase(ru)
 
-    fun groupDivider(d: LocalDate?): String {
+    fun groupDivider(d: LocalDate?, today: LocalDate = LocalDate.now()): String {
         if (d == null) return "Без срока"
-        val today = LocalDate.now()
         val shortDate = shortDayMonthFmt.format(d).trimEnd('.')
         return when (d) {
             today -> "Сегодня, $shortDate"
@@ -77,10 +74,10 @@ object Fmt {
 
     fun timeOnly(t: LocalDateTime): String = timeFmt.format(t)
 
-    fun dueChipLabel(due: LocalDate?, remindAt: LocalDateTime?): String {
+    fun dueChipLabel(due: LocalDate?, remindAt: LocalDateTime?, today: LocalDate = LocalDate.now()): String {
         if (due == null && remindAt == null) return "Срок"
         val date = due ?: remindAt!!.toLocalDate()
-        val base = dueWord(date).replaceFirstChar { it.uppercaseChar() }
+        val base = dueWord(date, today).replaceFirstChar { it.uppercaseChar() }
         return if (remindAt != null) "$base, ${timeFmt.format(remindAt)}" else base
     }
 

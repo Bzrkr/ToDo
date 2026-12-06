@@ -17,7 +17,13 @@ import java.time.LocalDateTime
 
 @Entity(
     tableName = "tasks",
-    indices = [Index(value = ["folder"]), Index(value = ["fromId"])]
+    indices = [
+        Index(value = ["folder"]),
+        Index(value = ["fromId"]),
+        Index(value = ["folder", "listId"]),
+        Index(value = ["folder", "due"]),
+        Index(value = ["folder", "starred"])
+    ]
 )
 data class TaskEntity(
     @PrimaryKey val id: String,
@@ -155,8 +161,36 @@ data class TaskEntity(
         }
 
         fun countAttachments(raw: String): Int {
-            if (raw.isBlank()) return 0
-            return runCatching { JSONArray(raw).length() }.getOrDefault(0)
+            val len = raw.length
+            if (len < 2) return 0
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var objects = 0
+            for (i in 0 until len) {
+                val c = raw[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                    continue
+                }
+                when (c) {
+                    '"' -> inString = true
+                    '{' -> {
+                        if (depth == 1) objects++
+                        depth++
+                    }
+                    '}' -> depth--
+                    '[' -> depth++
+                    ']' -> depth--
+                }
+            }
+            return objects
         }
     }
 }

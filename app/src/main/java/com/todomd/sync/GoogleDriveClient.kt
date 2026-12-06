@@ -102,20 +102,20 @@ class GoogleDriveClient(private val context: Context) {
                 put("parents", org.json.JSONArray().put("appDataFolder"))
             }.toString()
 
-            val bos = ByteArrayOutputStream()
-            val newline = "\r\n".toByteArray()
-            bos.write("--$boundary\r\n".toByteArray())
-            bos.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
-            bos.write(meta.toByteArray())
-            bos.write(newline)
-            bos.write("--$boundary\r\n".toByteArray())
-            bos.write("Content-Type: application/octet-stream\r\n\r\n".toByteArray())
-            bos.write(data)
-            bos.write(newline)
-            bos.write("--$boundary--\r\n".toByteArray())
-
             try {
-                conn.outputStream.use { it.write(bos.toByteArray()) }
+                conn.outputStream.buffered().use { out ->
+                    val newline = "\r\n".toByteArray(Charsets.UTF_8)
+                    out.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+                    out.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray(Charsets.UTF_8))
+                    out.write(meta.toByteArray(Charsets.UTF_8))
+                    out.write(newline)
+                    out.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+                    out.write("Content-Type: application/octet-stream\r\n\r\n".toByteArray(Charsets.UTF_8))
+                    out.write(data)
+                    out.write(newline)
+                    out.write("--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
                 if (conn.responseCode !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                     throw IllegalStateException("Ошибка создания бэкапа: HTTP ${conn.responseCode} $err".trim())

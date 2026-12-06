@@ -62,7 +62,7 @@ class TodoWidget : AppWidgetProvider() {
         fun toggleStar(context: Context, id: String) {
             val app = context.applicationContext
             pendingScope.launch {
-                Store(app).toggleStar(id)
+                Store.get(app).toggleStar(id)
             }
         }
 
@@ -78,7 +78,7 @@ class TodoWidget : AppWidgetProvider() {
             pendingScope.launch {
                 delay(COMPLETE_VISUAL_DELAY_MS)
                 if (pendingTokens.remove(id, token)) {
-                    val store = Store(app)
+                    val store = Store.get(app)
                     val res = if (isDone) store.restore(id) else store.complete(id)
                     if (res == null) refresh(app)
                 }

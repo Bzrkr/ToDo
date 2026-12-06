@@ -19,41 +19,47 @@ import com.todomd.Task
 import com.todomd.TaskActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
 class ReminderReceiver : BroadcastReceiver() {
+    companion object {
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
+        val appContext = context.applicationContext
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        receiverScope.launch {
             try {
                 when (action) {
                     ReminderScheduler.ACTION_REMIND -> {
                         val id = intent.getStringExtra(ReminderScheduler.EXTRA_TASK_ID) ?: return@launch
-                        handleRemind(context, id)
+                        handleRemind(appContext, id)
                     }
                     ReminderScheduler.ACTION_COMPLETE -> {
                         val id = intent.getStringExtra(ReminderScheduler.EXTRA_TASK_ID) ?: return@launch
-                        Store(context).complete(id)
-                        dismissNotification(context, id)
+                        Store.get(appContext).complete(id)
+                        dismissNotification(appContext, id)
                     }
                     ReminderScheduler.ACTION_SNOOZE -> {
                         val id = intent.getStringExtra(ReminderScheduler.EXTRA_TASK_ID) ?: return@launch
-                        val store = Store(context)
-                        val found = store.find(id)
+                        val store = Store.get(appContext)
+                        val found = store.findSuspend(id)
                         if (found != null && found.second == Folder.PLANNED) {
                             val task = found.first
                             task.remindAt = LocalDateTime.now().plusHours(1).truncatedTo(ChronoUnit.MINUTES)
-                            store.save(task, Folder.PLANNED)
+                            store.saveSuspend(task, Folder.PLANNED)
                         }
-                        dismissNotification(context, id)
+                        dismissNotification(appContext, id)
                     }
                     Intent.ACTION_BOOT_COMPLETED,
                     Intent.ACTION_MY_PACKAGE_REPLACED,
                     AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
-                        ReminderScheduler.rescheduleAll(context)
+                        ReminderScheduler.rescheduleAll(appContext)
                     }
                 }
             } finally {
@@ -62,13 +68,13 @@ class ReminderReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun handleRemind(context: Context, taskId: String) {
+    private suspend fun handleRemind(context: Context, taskId: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
-        val found = Store(context).find(taskId) ?: return
+        val found = Store.get(context).findSuspend(taskId) ?: return
         val task = found.first
         if (found.second != Folder.PLANNED || task.completed != null) return
 

@@ -78,6 +78,7 @@ class TaskListActivity : Activity() {
     // Filter pills & sort
     private lateinit var filterScroll: HorizontalScrollView
     private lateinit var filterRow: LinearLayout
+    private val filterPillViews = mutableMapOf<DateFilter, TextView>()
     private lateinit var sortRow: LinearLayout
     private lateinit var sortLabel: TextView
     private lateinit var sortResetBtn: View
@@ -130,8 +131,8 @@ class TaskListActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupSystemBars(Pal.BG)
-        store = Store(this)
-        listStore = ListStore(this)
+        store = Store.get(this)
+        listStore = ListStore.get(this)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
         listMode = savedInstanceState?.getString("list_mode")
@@ -170,12 +171,13 @@ class TaskListActivity : Activity() {
         // 1. Header
         root.addView(buildHeader(), LinearLayout.LayoutParams(MATCH, WRAP))
 
-        // 2. Date filter pills (active lists)
+        // 2. Date filter pills (active lists, created once and updated in place)
         filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(10))
         }
+        initFilterPills()
         filterScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             visibility = if (isDoneMode) View.GONE else View.VISIBLE
@@ -857,6 +859,7 @@ class TaskListActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::undoBar.isInitialized) undoBar.removeCallbacks(hideUndo)
         uiScope.cancel()
     }
 
@@ -925,25 +928,28 @@ class TaskListActivity : Activity() {
         isLoading = true
         loadJob = uiScope.launch {
             try {
-                listMap = listStore.getLists().associateBy { it.id }
-                val all = when (listMode) {
-                    MODE_SCHEDULED -> store.scheduledListItems()
-                    MODE_INBOX -> store.inboxListItems()
-                    MODE_STARRED -> store.starredListItems()
-                    MODE_DONE -> store.doneListItems(sort, PAGE_SIZE, 0)
-                    MODE_CUSTOM -> {
-                        val lid = customListId
-                        if (lid != null) store.listItems(lid) else emptyList()
+                listMap = listStore.getListsById()
+                val (all, doneTodayScoped) = withContext(Dispatchers.IO) {
+                    val active = when (listMode) {
+                        MODE_SCHEDULED -> store.scheduledListItems()
+                        MODE_INBOX -> store.inboxListItems()
+                        MODE_STARRED -> store.starredListItems()
+                        MODE_DONE -> store.doneListItems(sort, PAGE_SIZE, 0)
+                        MODE_CUSTOM -> {
+                            val lid = customListId
+                            if (lid != null) store.listItems(lid) else emptyList()
+                        }
+                        else -> store.plannedListItems()
                     }
-                    else -> store.plannedListItems()
-                }
-                val doneTodayRaw = if (listMode != MODE_DONE) store.doneTodayListItems() else emptyList()
-                val doneTodayScoped = when (listMode) {
-                    MODE_SCHEDULED -> doneTodayRaw.filter { it.due != null }
-                    MODE_INBOX -> doneTodayRaw.filter { it.listId.isNullOrBlank() }
-                    MODE_STARRED -> doneTodayRaw.filter { it.starred }
-                    MODE_CUSTOM -> doneTodayRaw.filter { it.listId == customListId }
-                    else -> emptyList()
+                    val doneTodayRaw = if (listMode != MODE_DONE) store.doneTodayListItems() else emptyList()
+                    val scoped = when (listMode) {
+                        MODE_SCHEDULED -> doneTodayRaw.filter { it.due != null }
+                        MODE_INBOX -> doneTodayRaw.filter { it.listId.isNullOrBlank() }
+                        MODE_STARRED -> doneTodayRaw.filter { it.starred }
+                        MODE_CUSTOM -> doneTodayRaw.filter { it.listId == customListId }
+                        else -> emptyList()
+                    }
+                    active to scoped
                 }
                 lastActiveItems = all
                 lastDoneTodayItems = doneTodayScoped
@@ -960,6 +966,29 @@ class TaskListActivity : Activity() {
         }
     }
 
+    private fun initFilterPills() {
+        filterRow.removeAllViews()
+        filterPillViews.clear()
+        val order = listOf(DateFilter.ALL, DateFilter.TODAY, DateFilter.TOMORROW, DateFilter.WEEK)
+        for (value in order) {
+            val pill = TextView(this).apply {
+                textSize = 13.5f
+                setPadding(dp(15), dp(8), dp(15), dp(8))
+                setOnClickListener {
+                    if (dateFilter != value) {
+                        dateFilter = value
+                        rebuildFilterPills(lastActiveItems)
+                        renderCurrentList()
+                    }
+                }
+            }
+            filterPillViews[value] = pill
+            filterRow.addView(pill, LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                marginEnd = dp(8)
+            })
+        }
+    }
+
     private fun rebuildFilterPills(items: List<TaskListItem>) {
         if (listMode == MODE_DONE || isSearchOpen) {
             filterScroll.visibility = View.GONE
@@ -968,9 +997,15 @@ class TaskListActivity : Activity() {
         val today = LocalDate.now()
         val tomorrow = today.plusDays(1)
         val weekEnd = today.plusDays(7)
-        val todayCount = items.count { it.due != null && !it.due.isAfter(today) }
-        val tomorrowCount = items.count { it.due == tomorrow }
-        val weekCount = items.count { it.due != null && !it.due.isBefore(today) && !it.due.isAfter(weekEnd) }
+        var todayCount = 0
+        var tomorrowCount = 0
+        var weekCount = 0
+        for (it in items) {
+            val d = it.due ?: continue
+            if (!d.isAfter(today)) todayCount++
+            if (d == tomorrow) tomorrowCount++
+            if (!d.isBefore(today) && !d.isAfter(weekEnd)) weekCount++
+        }
 
         val shouldShow = listMode == MODE_SCHEDULED || todayCount > 0 || tomorrowCount > 0 || weekCount > 0
         filterScroll.visibility = if (shouldShow) View.VISIBLE else View.GONE
@@ -979,35 +1014,23 @@ class TaskListActivity : Activity() {
             return
         }
 
-        filterRow.removeAllViews()
-        addFilterPill("Все · ${items.size}", DateFilter.ALL)
-        addFilterPill(if (todayCount > 0) "Сегодня · $todayCount" else "Сегодня", DateFilter.TODAY)
-        addFilterPill(if (tomorrowCount > 0) "Завтра · $tomorrowCount" else "Завтра", DateFilter.TOMORROW)
-        addFilterPill(if (weekCount > 0) "На неделе · $weekCount" else "На неделе", DateFilter.WEEK)
+        updateFilterPill(DateFilter.ALL, "Все · ${items.size}")
+        updateFilterPill(DateFilter.TODAY, if (todayCount > 0) "Сегодня · $todayCount" else "Сегодня")
+        updateFilterPill(DateFilter.TOMORROW, if (tomorrowCount > 0) "Завтра · $tomorrowCount" else "Завтра")
+        updateFilterPill(DateFilter.WEEK, if (weekCount > 0) "На неделе · $weekCount" else "На неделе")
     }
 
-    private fun addFilterPill(text: String, value: DateFilter) {
+    private fun updateFilterPill(value: DateFilter, text: String) {
+        val pill = filterPillViews[value] ?: return
         val active = dateFilter == value
-        val pill = TextView(this).apply {
-            this.text = text
-            textSize = 13.5f
-            setTextColor(if (active) Pal.TEXT else Color.parseColor("#C2C6D4"))
-            typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            background = if (active) {
-                roundBg(Pal.BLUE_BTN, 20)
-            } else {
-                roundStrokeBg(Pal.LIST_CARD, Pal.LIST_CARD_STROKE, 1f, 20)
-            }
-            setPadding(dp(15), dp(8), dp(15), dp(8))
-            setOnClickListener {
-                dateFilter = value
-                rebuildFilterPills(lastActiveItems)
-                renderCurrentList()
-            }
+        pill.text = text
+        pill.setTextColor(if (active) Pal.TEXT else Color.parseColor("#C2C6D4"))
+        pill.typeface = if (active) Typeface.DEFAULT_BOLD else Pal.FONT_MEDIUM
+        pill.background = if (active) {
+            roundBg(Pal.BLUE_BTN, 20)
+        } else {
+            roundStrokeBg(Pal.LIST_CARD, Pal.LIST_CARD_STROKE, 1f, 20)
         }
-        filterRow.addView(pill, LinearLayout.LayoutParams(WRAP, WRAP).apply {
-            marginEnd = dp(8)
-        })
     }
 
     private fun renderCurrentList() {
@@ -1028,7 +1051,7 @@ class TaskListActivity : Activity() {
             }
         }
 
-        val rows = mutableListOf<TaskCardAdapter.Row>()
+        val rows = ArrayList<TaskCardAdapter.Row>(filtered.size + 8)
         if (listMode == MODE_DONE) {
             for (item in filtered) {
                 rows.add(
@@ -1048,7 +1071,7 @@ class TaskListActivity : Activity() {
                     grouped.getOrPut(item.due) { mutableListOf() }.add(item)
                 }
                 for ((dateKey, groupItems) in grouped) {
-                    rows.add(TaskCardAdapter.Row.DateHeader(Fmt.groupDivider(dateKey)))
+                    rows.add(TaskCardAdapter.Row.DateHeader(Fmt.groupDivider(dateKey, today)))
                     for (item in groupItems) {
                         rows.add(
                             TaskCardAdapter.Row.TaskCard(
@@ -1128,7 +1151,7 @@ class TaskListActivity : Activity() {
         emptyView.text = "Ничего не найдено"
         searchJob = uiScope.launch {
             if (debounce) delay(160)
-            listMap = listStore.getLists().associateBy { it.id }
+            listMap = listStore.getListsById()
             val folder = if (listMode == MODE_DONE) Folder.DONE else Folder.PLANNED
             val raw = store.searchListItems(cleanQuery, folder)
             val filtered = when (listMode) {

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
@@ -11,6 +12,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -22,6 +24,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
@@ -56,12 +59,35 @@ class MainActivity : Activity() {
     private data class NavTabViews(
         val root: LinearLayout,
         val icon: ImageView,
-        val label: TextView
+        val label: TextView,
+        val activeBg: GradientDrawable
     )
 
     private data class SmartCardViews(
         val card: LinearLayout,
         val badge: TextView
+    )
+
+    private data class CalendarDayViews(
+        val card: LinearLayout,
+        val bg: GradientDrawable,
+        val dowTv: TextView,
+        val numTv: TextView,
+        var date: LocalDate
+    )
+
+    private data class FileFilterChipViews(
+        val folder: Folder,
+        val view: TextView,
+        val bg: GradientDrawable
+    )
+
+    private data class MarkdownFileEntry(
+        val file: File,
+        val taskId: String,
+        val previewTitle: String,
+        val sizeBytes: Long,
+        val lastModified: Long
     )
 
     companion object {
@@ -72,6 +98,8 @@ class MainActivity : Activity() {
         private val DAY_SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EE", RU_LOCALE)
         private val FULL_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", RU_LOCALE)
         private val FULL_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy", RU_LOCALE)
+        private val COLOR_CHIP_TEXT: Int = Color.parseColor("#E4E5EC")
+        private val COLOR_FILE_ICON_BG: Int = Color.parseColor("#243054")
     }
 
     private lateinit var store: Store
@@ -89,25 +117,38 @@ class MainActivity : Activity() {
     private lateinit var homeScroll: ScrollView
     private lateinit var folderChipsRow: LinearLayout
     private lateinit var dotsRow: LinearLayout
+    private lateinit var dotDrawables: Array<GradientDrawable>
     private lateinit var cardScheduled: SmartCardViews
     private lateinit var cardInbox: SmartCardViews
     private lateinit var cardStarred: SmartCardViews
     private lateinit var cardDone: SmartCardViews
     private lateinit var customListsContainer: LinearLayout
+    private var lastPlannedItems: List<TaskListItem> = emptyList()
+    private var hasLoadedHome: Boolean = false
 
     private lateinit var calendarContainer: LinearLayout
     private lateinit var calendarDaysRow: LinearLayout
+    private val calendarDayViews = mutableListOf<CalendarDayViews>()
+    private var calendarDayRangeStart: LocalDate? = null
     private lateinit var calendarDateTitle: TextView
     private lateinit var calendarListContainer: LinearLayout
     private var selectedCalendarDate: LocalDate = LocalDate.now()
+    private var lastScheduledItems: List<TaskListItem> = emptyList()
+    private var hasLoadedCalendar: Boolean = false
 
     private lateinit var filesContainer: LinearLayout
     private lateinit var filesFilterRow: LinearLayout
-    private lateinit var filesListContainer: LinearLayout
+    private val fileFilterChips = mutableListOf<FileFilterChipViews>()
+    private lateinit var filesRecyclerView: RecyclerView
+    private lateinit var filesEmptyView: TextView
+    private lateinit var filesAdapter: MarkdownFileAdapter
     private var selectedFileFolder: Folder = Folder.PLANNED
 
     private lateinit var profileContainer: ScrollView
     private lateinit var profileContent: LinearLayout
+    private lateinit var profileActiveStat: TextView
+    private lateinit var profileDoneStat: TextView
+    private lateinit var profileListsStat: TextView
 
     private lateinit var fabBtn: FrameLayout
     private lateinit var bottomNavBar: LinearLayout
@@ -121,11 +162,12 @@ class MainActivity : Activity() {
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var reloadJob: Job? = null
     private var searchJob: Job? = null
+    private var previewJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = Store(this)
-        listStore = ListStore(this)
+        store = Store.get(this)
+        listStore = ListStore.get(this)
         setupSystemBars()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN)
 
@@ -215,7 +257,7 @@ class MainActivity : Activity() {
         }
         homeScroll.getChildAt(0)?.setPadding(0, dp(4), 0, dp(128) + navBottomInset)
         calendarListContainer.setPadding(dp(16), 0, dp(16), dp(128) + navBottomInset)
-        filesListContainer.setPadding(dp(16), 0, dp(16), dp(128) + navBottomInset)
+        filesRecyclerView.setPadding(dp(16), 0, dp(16), dp(128) + navBottomInset)
         profileContent.setPadding(dp(16), dp(8), dp(16), dp(128) + navBottomInset)
     }
 
@@ -451,7 +493,7 @@ class MainActivity : Activity() {
         // Папки
         content.addView(
             label("Папки", 13.5f, Pal.DIM).apply {
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = Pal.FONT_MEDIUM
                 setPadding(dp(20), dp(4), dp(20), dp(10))
             }
         )
@@ -468,11 +510,19 @@ class MainActivity : Activity() {
         }
         content.addView(folderScroll, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        // Индикатор точек (• • •)
+        // Индикатор точек (• • •) — создаём один раз и перекрашиваем при переключении папок
         dotsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(0, dp(14), 0, dp(14))
+        }
+        dotDrawables = Array(3) { i ->
+            val bg = circleBg(if (i == 0) Pal.BLUE else Pal.DOT_INACTIVE)
+            val dot = View(this).apply { background = bg }
+            dotsRow.addView(dot, LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                if (i < 2) marginEnd = dp(8)
+            })
+            bg
         }
         content.addView(dotsRow, LinearLayout.LayoutParams(MATCH, WRAP))
 
@@ -530,7 +580,7 @@ class MainActivity : Activity() {
         // Заголовок «МОИ СПИСКИ»
         content.addView(
             label("МОИ СПИСКИ", 12.5f, Pal.DIM).apply {
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                typeface = Pal.FONT_MEDIUM_BOLD
                 letterSpacing = 0.05f
                 setPadding(dp(20), dp(22), dp(20), dp(12))
             }
@@ -613,8 +663,8 @@ class MainActivity : Activity() {
             val chip = TextView(this).apply {
                 text = name
                 textSize = 15f
-                setTextColor(if (selected) Pal.TEXT else Color.parseColor("#E4E5EC"))
-                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(if (selected) Pal.TEXT else COLOR_CHIP_TEXT)
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Pal.FONT_MEDIUM
                 gravity = Gravity.CENTER
                 minWidth = dp(74)
                 background = roundBg(if (selected) Pal.BLUE else Pal.CHIP_BG, 21)
@@ -624,7 +674,11 @@ class MainActivity : Activity() {
                     if (selectedFolder != name) {
                         selectedFolder = name
                         renderFoldersAndDots()
-                        reloadHomeData()
+                        if (hasLoadedHome) {
+                            renderCustomLists(lastPlannedItems)
+                        } else {
+                            reloadHomeData()
+                        }
                     }
                 }
                 if (name != ListStore.FOLDER_ALL) {
@@ -638,7 +692,11 @@ class MainActivity : Activity() {
                             listStore.deleteFolder(name)
                             if (selectedFolder == name) selectedFolder = ListStore.FOLDER_ALL
                             renderFoldersAndDots()
-                            reloadHomeData()
+                            if (hasLoadedHome) {
+                                renderCustomLists(lastPlannedItems)
+                            } else {
+                                reloadHomeData()
+                            }
                         }
                         true
                     }
@@ -649,8 +707,7 @@ class MainActivity : Activity() {
             })
         }
 
-        // 3 индикаторные точки под папками (активная отражает выбранную группу папок)
-        dotsRow.removeAllViews()
+        // Обновляем цвета 3 предсозданных индикаторных точек без пересоздания View
         val selectedIndex = folders.indexOf(selectedFolder).coerceAtLeast(0)
         val activeDot = when {
             selectedIndex == 0 -> 0
@@ -658,12 +715,7 @@ class MainActivity : Activity() {
             else -> 1
         }
         for (i in 0 until 3) {
-            val dot = View(this).apply {
-                background = circleBg(if (i == activeDot) Pal.BLUE else Pal.DOT_INACTIVE)
-            }
-            dotsRow.addView(dot, LinearLayout.LayoutParams(dp(6), dp(6)).apply {
-                if (i < 2) marginEnd = dp(8)
-            })
+            dotDrawables[i].setColor(if (i == activeDot) Pal.BLUE else Pal.DOT_INACTIVE)
         }
     }
 
@@ -671,51 +723,57 @@ class MainActivity : Activity() {
         reloadJob?.cancel()
         renderFoldersAndDots()
         reloadJob = uiScope.launch {
-            val counts = store.homeCounts()
-            val allPlanned = store.plannedListItems()
+            val (counts, allPlanned) = store.homeSnapshot()
+            lastPlannedItems = allPlanned
+            hasLoadedHome = true
 
             cardScheduled.badge.text = formatBadgeCount(counts.scheduled)
             cardInbox.badge.text = formatBadgeCount(counts.inbox)
             cardStarred.badge.text = formatBadgeCount(counts.starred)
             cardDone.badge.text = formatBadgeCount(counts.done)
 
-            val lists = listStore.getLists().let { all ->
-                if (selectedFolder == ListStore.FOLDER_ALL) all
-                else all.filter { it.folder == selectedFolder }
+            renderCustomLists(allPlanned)
+        }
+    }
+
+    private fun renderCustomLists(allPlanned: List<TaskListItem>) {
+        val lists = listStore.getLists().let { all ->
+            if (selectedFolder == ListStore.FOLDER_ALL) all
+            else all.filter { it.folder == selectedFolder }
+        }
+
+        val tasksByList = allPlanned.groupBy { it.listId }
+        val today = LocalDate.now()
+        customListsContainer.removeAllViews()
+
+        if (lists.isEmpty()) {
+            val emptyCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 20)
+                setPadding(dp(20), dp(26), dp(20), dp(26))
             }
-
-            val tasksByList = allPlanned.groupBy { it.listId }
-            customListsContainer.removeAllViews()
-
-            if (lists.isEmpty()) {
-                val emptyCard = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 20)
-                    setPadding(dp(20), dp(26), dp(20), dp(26))
-                }
-                emptyCard.addView(label("В папке «$selectedFolder» пока нет списков", 14.5f, Pal.DIM))
-                val addBtn = label("+ Создать список", 14.5f, Pal.BLUE, bold = true).apply {
-                    setPadding(dp(14), dp(12), dp(14), dp(4))
-                    setOnClickListener { showCreateListDialog(defaultFolder = selectedFolder) }
-                }
-                emptyCard.addView(addBtn)
-                customListsContainer.addView(emptyCard, LinearLayout.LayoutParams(MATCH, WRAP))
-            } else {
-                for (customList in lists) {
-                    val items = tasksByList[customList.id].orEmpty()
-                    customListsContainer.addView(
-                        buildCustomListCard(customList, items),
-                        LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                            bottomMargin = dp(12)
-                        }
-                    )
-                }
+            emptyCard.addView(label("В папке «$selectedFolder» пока нет списков", 14.5f, Pal.DIM))
+            val addBtn = label("+ Создать список", 14.5f, Pal.BLUE, bold = true).apply {
+                setPadding(dp(14), dp(12), dp(14), dp(4))
+                setOnClickListener { showCreateListDialog(defaultFolder = selectedFolder) }
+            }
+            emptyCard.addView(addBtn)
+            customListsContainer.addView(emptyCard, LinearLayout.LayoutParams(MATCH, WRAP))
+        } else {
+            for (customList in lists) {
+                val items = tasksByList[customList.id].orEmpty()
+                customListsContainer.addView(
+                    buildCustomListCard(customList, items, today),
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                        bottomMargin = dp(12)
+                    }
+                )
             }
         }
     }
 
-    private fun buildCustomListCard(customList: CustomList, tasks: List<TaskListItem>): View {
+    private fun buildCustomListCard(customList: CustomList, tasks: List<TaskListItem>, today: LocalDate): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -755,7 +813,7 @@ class MainActivity : Activity() {
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
         }
-        val subtitleTv = label(buildListSubtitle(tasks), 13.5f, Pal.DIM).apply {
+        val subtitleTv = label(buildListSubtitle(tasks, today), 13.5f, Pal.DIM).apply {
             maxLines = 1
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
@@ -781,10 +839,9 @@ class MainActivity : Activity() {
         return card
     }
 
-    private fun buildListSubtitle(tasks: List<TaskListItem>): String {
+    private fun buildListSubtitle(tasks: List<TaskListItem>, today: LocalDate): String {
         if (tasks.isEmpty()) return "Нет активных задач"
         val first = tasks.first()
-        val today = LocalDate.now()
         val rem = first.remindAt
         if (rem != null) {
             val prefix = when (rem.toLocalDate()) {
@@ -858,6 +915,43 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(16), dp(8), dp(16), dp(12))
         }
+        val initToday = LocalDate.now()
+        calendarDayViews.clear()
+        for (offset in -2..11) {
+            val initialDate = initToday.plusDays(offset.toLong())
+            val bg = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 16)
+            val dowTv = label("", 12f, Pal.DIM)
+            val numTv = label("", 17f, Pal.TEXT, bold = true).apply {
+                setPadding(0, dp(4), 0, 0)
+            }
+            val dayCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = bg
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                isClickable = true
+                addView(dowTv)
+                addView(numTv)
+            }
+            val holder = CalendarDayViews(dayCard, bg, dowTv, numTv, initialDate)
+            dayCard.setOnClickListener {
+                if (selectedCalendarDate != holder.date) {
+                    selectedCalendarDate = holder.date
+                    val today = LocalDate.now()
+                    updateCalendarDaysStrip(today)
+                    if (hasLoadedCalendar) {
+                        renderCalendarTasks(lastScheduledItems, today)
+                    } else {
+                        reloadCalendarData()
+                    }
+                }
+            }
+            calendarDayViews += holder
+            calendarDaysRow.addView(dayCard, LinearLayout.LayoutParams(dp(56), WRAP).apply {
+                marginEnd = dp(8)
+            })
+        }
+
         val dayScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -882,107 +976,124 @@ class MainActivity : Activity() {
         return root
     }
 
+    private fun updateCalendarDaysStrip(today: LocalDate) {
+        val datesChanged = calendarDayRangeStart != today
+        if (datesChanged) calendarDayRangeStart = today
+        val strokePx = dp(1)
+
+        calendarDayViews.forEachIndexed { idx, holder ->
+            if (datesChanged) {
+                val date = today.plusDays((idx - 2).toLong())
+                holder.date = date
+                holder.dowTv.text = DAY_SHORT_FMT.format(date).replaceFirstChar { it.uppercaseChar() }
+                holder.numTv.text = DAY_NUM_FMT.format(date)
+            }
+            val date = holder.date
+            val selected = date == selectedCalendarDate
+            val isToday = date == today
+            when {
+                selected -> {
+                    holder.bg.setColor(Pal.BLUE)
+                    holder.bg.setStroke(0, Color.TRANSPARENT)
+                }
+                isToday -> {
+                    holder.bg.setColor(Pal.CARD)
+                    holder.bg.setStroke(strokePx, Pal.BLUE)
+                }
+                else -> {
+                    holder.bg.setColor(Pal.CARD)
+                    holder.bg.setStroke(strokePx, Pal.CARD_STROKE)
+                }
+            }
+            holder.dowTv.setTextColor(if (selected) Pal.TEXT else Pal.DIM)
+        }
+
+        calendarDateTitle.text = Fmt.dueWord(selectedCalendarDate, today).replaceFirstChar { it.uppercaseChar() } +
+            " · " + Fmt.dateFull(selectedCalendarDate)
+    }
+
     private fun reloadCalendarData() {
         reloadJob?.cancel()
         val today = LocalDate.now()
-        calendarDaysRow.removeAllViews()
-        for (offset in -2..11) {
-            val date = today.plusDays(offset.toLong())
-            val selected = date == selectedCalendarDate
-            val isToday = date == today
-            val dayCard = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                background = when {
-                    selected -> roundBg(Pal.BLUE, 16)
-                    isToday -> roundStrokeBg(Pal.CARD, Pal.BLUE, 1f, 16)
-                    else -> roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 16)
-                }
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                isClickable = true
-                setOnClickListener {
-                    selectedCalendarDate = date
-                    reloadCalendarData()
-                }
-            }
-            val dow = DAY_SHORT_FMT.format(date).replaceFirstChar { it.uppercaseChar() }
-            dayCard.addView(label(dow, 12f, if (selected) Pal.TEXT else Pal.DIM))
-            dayCard.addView(
-                label(DAY_NUM_FMT.format(date), 17f, Pal.TEXT, bold = true).apply {
-                    setPadding(0, dp(4), 0, 0)
-                }
-            )
-            calendarDaysRow.addView(dayCard, LinearLayout.LayoutParams(dp(56), WRAP).apply {
-                marginEnd = dp(8)
-            })
-        }
-
-        calendarDateTitle.text = Fmt.dueWord(selectedCalendarDate).replaceFirstChar { it.uppercaseChar() } +
-            " · " + Fmt.dateFull(selectedCalendarDate)
+        updateCalendarDaysStrip(today)
 
         reloadJob = uiScope.launch {
             val scheduled = store.scheduledListItems()
-            val forDay = scheduled.filter { it.due == selectedCalendarDate }
-            val overdue = scheduled.filter { it.due != null && it.due.isBefore(today) }
-            val upcoming = scheduled.filter { it.due != null && it.due.isAfter(selectedCalendarDate) }.take(8)
+            lastScheduledItems = scheduled
+            hasLoadedCalendar = true
+            renderCalendarTasks(scheduled, today)
+        }
+    }
 
-            calendarListContainer.removeAllViews()
+    private fun renderCalendarTasks(scheduled: List<TaskListItem>, today: LocalDate) {
+        val forDay = scheduled.filter { it.due == selectedCalendarDate }
+        val overdue = scheduled.filter { it.due != null && it.due.isBefore(today) }
+        val upcoming = scheduled.filter { it.due != null && it.due.isAfter(selectedCalendarDate) }.take(8)
+        val listMap = listStore.getListsById()
 
-            if (forDay.isEmpty()) {
-                val emptyCard = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 20)
-                    setPadding(dp(20), dp(24), dp(20), dp(24))
-                }
-                emptyCard.addView(label("На эту дату задач нет", 15f, Pal.DIM))
-                val addBtn = label("+ Запланировать задачу", 14.5f, Pal.BLUE, bold = true).apply {
-                    setPadding(dp(12), dp(10), dp(12), dp(4))
-                    setOnClickListener { showQuickAddDialog(presetDate = selectedCalendarDate) }
-                }
-                emptyCard.addView(addBtn)
-                calendarListContainer.addView(emptyCard, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                    bottomMargin = dp(18)
-                })
-            } else {
-                forDay.forEach { task ->
-                    calendarListContainer.addView(buildCompactTaskCard(task), LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                        bottomMargin = dp(10)
-                    })
-                }
+        calendarListContainer.removeAllViews()
+
+        if (forDay.isEmpty()) {
+            val emptyCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 20)
+                setPadding(dp(20), dp(24), dp(20), dp(24))
             }
-
-            if (overdue.isNotEmpty() && selectedCalendarDate >= today) {
-                calendarListContainer.addView(
-                    label("ПРОСРОЧЕНО", 12.5f, Pal.PINK, bold = true).apply {
-                        letterSpacing = 0.05f
-                        setPadding(dp(4), dp(14), dp(4), dp(10))
-                    }
-                )
-                overdue.forEach { task ->
-                    calendarListContainer.addView(buildCompactTaskCard(task), LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                        bottomMargin = dp(10)
-                    })
-                }
+            emptyCard.addView(label("На эту дату задач нет", 15f, Pal.DIM))
+            val addBtn = label("+ Запланировать задачу", 14.5f, Pal.BLUE, bold = true).apply {
+                setPadding(dp(12), dp(10), dp(12), dp(4))
+                setOnClickListener { showQuickAddDialog(presetDate = selectedCalendarDate) }
             }
-
-            if (upcoming.isNotEmpty()) {
+            emptyCard.addView(addBtn)
+            calendarListContainer.addView(emptyCard, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                bottomMargin = dp(18)
+            })
+        } else {
+            forDay.forEach { task ->
                 calendarListContainer.addView(
-                    label("БЛИЖАЙШИЕ", 12.5f, Pal.DIM, bold = true).apply {
-                        letterSpacing = 0.05f
-                        setPadding(dp(4), dp(14), dp(4), dp(10))
-                    }
+                    buildCompactTaskCard(task, listMap, today),
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
                 )
-                upcoming.forEach { task ->
-                    calendarListContainer.addView(buildCompactTaskCard(task), LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                        bottomMargin = dp(10)
-                    })
+            }
+        }
+
+        if (overdue.isNotEmpty() && selectedCalendarDate >= today) {
+            calendarListContainer.addView(
+                label("ПРОСРОЧЕНО", 12.5f, Pal.PINK, bold = true).apply {
+                    letterSpacing = 0.05f
+                    setPadding(dp(4), dp(14), dp(4), dp(10))
                 }
+            )
+            overdue.forEach { task ->
+                calendarListContainer.addView(
+                    buildCompactTaskCard(task, listMap, today),
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
+                )
+            }
+        }
+
+        if (upcoming.isNotEmpty()) {
+            calendarListContainer.addView(
+                label("БЛИЖАЙШИЕ", 12.5f, Pal.DIM, bold = true).apply {
+                    letterSpacing = 0.05f
+                    setPadding(dp(4), dp(14), dp(4), dp(10))
+                }
+            )
+            upcoming.forEach { task ->
+                calendarListContainer.addView(
+                    buildCompactTaskCard(task, listMap, today),
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
+                )
             }
         }
     }
 
-    private fun buildCompactTaskCard(item: TaskListItem): View {
+    private fun buildCompactTaskCard(
+        item: TaskListItem,
+        listMap: Map<String, CustomList>,
+        today: LocalDate
+    ): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1018,9 +1129,9 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         })
         val metaParts = mutableListOf<String>()
-        item.due?.let { metaParts += Fmt.dueWord(it) }
-        item.remindAt?.let { metaParts += Fmt.reminderShort(it) }
-        listStore.findList(item.listId)?.let { metaParts += "${it.icon} ${it.name}" }
+        item.due?.let { metaParts += Fmt.dueWord(it, today) }
+        item.remindAt?.let { metaParts += Fmt.reminderShort(it, today) }
+        item.listId?.let { listMap[it] }?.let { metaParts += "${it.icon} ${it.name}" }
         if (metaParts.isNotEmpty()) {
             col.addView(label(metaParts.joinToString(" · "), 12.5f, Pal.DIM).apply {
                 maxLines = 1
@@ -1061,137 +1172,217 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(16), dp(8), dp(16), dp(12))
         }
-        root.addView(filesFilterRow, LinearLayout.LayoutParams(MATCH, WRAP))
-
-        filesListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, dp(16), dp(128))
-        }
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            addView(filesListContainer, FrameLayout.LayoutParams(MATCH, WRAP))
-        }
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        return root
-    }
-
-    private fun reloadFilesData() {
-        reloadJob?.cancel()
-        filesFilterRow.removeAllViews()
-        val tabs = listOf(
+        val filterTabs = listOf(
             Folder.PLANNED to "Активные",
             Folder.DONE to "Завершённые",
             Folder.TRASH to "Корзина"
         )
-        tabs.forEach { (folder, title) ->
-            val selected = folder == selectedFileFolder
+        fileFilterChips.clear()
+        filterTabs.forEach { (folder, title) ->
+            val bg = roundBg(Pal.CHIP_BG, 20)
             val chip = TextView(this).apply {
                 text = title
                 textSize = 14f
-                setTextColor(if (selected) Pal.TEXT else Color.parseColor("#E4E5EC"))
-                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                background = roundBg(if (selected) Pal.BLUE else Pal.CHIP_BG, 20)
+                setTextColor(COLOR_CHIP_TEXT)
+                background = bg
                 setPadding(dp(16), dp(8), dp(16), dp(8))
                 setOnClickListener {
-                    selectedFileFolder = folder
-                    reloadFilesData()
+                    if (selectedFileFolder != folder) {
+                        selectedFileFolder = folder
+                        reloadFilesData()
+                    }
                 }
             }
+            fileFilterChips += FileFilterChipViews(folder, chip, bg)
             filesFilterRow.addView(chip, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
         }
+        root.addView(filesFilterRow, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        filesAdapter = MarkdownFileAdapter { entry -> showMarkdownPreview(entry) }
+        filesRecyclerView = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            adapter = filesAdapter
+            setPadding(dp(16), 0, dp(16), dp(128))
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        filesEmptyView = label("В этой папке пока нет .md файлов", 15f, Pal.DIM).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(48), dp(20), dp(20))
+            visibility = View.GONE
+        }
+
+        val listFrame = FrameLayout(this).apply {
+            addView(filesRecyclerView, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(filesEmptyView, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        }
+        root.addView(listFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        return root
+    }
+
+    private fun updateFileFilterChips() {
+        fileFilterChips.forEach { chip ->
+            val selected = chip.folder == selectedFileFolder
+            chip.view.setTextColor(if (selected) Pal.TEXT else COLOR_CHIP_TEXT)
+            chip.view.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            chip.bg.setColor(if (selected) Pal.BLUE else Pal.CHIP_BG)
+        }
+    }
+
+    private fun reloadFilesData() {
+        reloadJob?.cancel()
+        updateFileFilterChips()
+        val folder = selectedFileFolder
 
         reloadJob = uiScope.launch {
-            val files = withContext(Dispatchers.IO) {
-                store.dir(selectedFileFolder)
-                    .listFiles { f -> f.isFile && f.name.endsWith(".md") }
-                    ?.sortedByDescending { it.lastModified() }
-                    ?: emptyList()
-            }
-            filesListContainer.removeAllViews()
-            if (files.isEmpty()) {
-                val empty = label("В этой папке пока нет .md файлов", 15f, Pal.DIM).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(dp(20), dp(48), dp(20), dp(20))
+            val entries = withContext(Dispatchers.IO) {
+                store.listMarkdownFiles(folder).map { file ->
+                    val title = readMarkdownTitle(file)
+                    MarkdownFileEntry(
+                        file = file,
+                        taskId = file.name.removeSuffix(".md"),
+                        previewTitle = title,
+                        sizeBytes = file.length(),
+                        lastModified = file.lastModified()
+                    )
                 }
-                filesListContainer.addView(empty, LinearLayout.LayoutParams(MATCH, WRAP))
-            } else {
-                for (file in files) {
-                    filesListContainer.addView(buildMarkdownFileCard(file), LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                        bottomMargin = dp(10)
-                    })
+            }
+            filesEmptyView.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+            filesAdapter.submit(entries)
+        }
+    }
+
+    private fun readMarkdownTitle(file: File): String {
+        val found = runCatching {
+            file.bufferedReader().use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (line.startsWith("# ")) {
+                        return@use line
+                            .removePrefix("# ")
+                            .removePrefix("~~")
+                            .removeSuffix("~~")
+                            .trim()
+                    }
+                    line = reader.readLine()
+                }
+                null
+            }
+        }.getOrNull()
+        return found.orEmpty().ifBlank { file.name }
+    }
+
+    private fun showMarkdownPreview(entry: MarkdownFileEntry) {
+        previewJob?.cancel()
+        previewJob = uiScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { entry.file.readText() }.getOrElse { "Не удалось прочитать файл" }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            val tv = label(raw, 12.5f, Pal.TEXT, mono = true).apply {
+                setPadding(dp(18), dp(8), dp(18), dp(16))
+                setLineSpacing(0f, 1.25f)
+            }
+            val scroll = ScrollView(this@MainActivity).apply { addView(tv) }
+            PaperModal.custom(
+                ctx = this@MainActivity,
+                title = entry.previewTitle,
+                contentView = scroll,
+                positiveText = if (selectedFileFolder != Folder.TRASH) "Открыть задачу" else "Закрыть",
+                cancelText = "Закрыть"
+            ) {
+                if (selectedFileFolder != Folder.TRASH) {
+                    startActivity(Intent(this@MainActivity, TaskActivity::class.java).putExtra("id", entry.taskId))
                 }
             }
         }
     }
 
-    private fun buildMarkdownFileCard(file: File): View {
-        val taskId = file.name.removeSuffix(".md")
-        val previewTitle = runCatching {
-            file.useLines { seq ->
-                seq.firstOrNull { it.startsWith("# ") }
-                    ?.removePrefix("# ")
-                    ?.removePrefix("~~")
-                    ?.removeSuffix("~~")
-                    ?.trim()
+    private inner class MarkdownFileAdapter(
+        private val onClick: (MarkdownFileEntry) -> Unit
+    ) : RecyclerView.Adapter<MarkdownFileAdapter.FileVH>() {
+
+        private var items: List<MarkdownFileEntry> = emptyList()
+
+        fun submit(newItems: List<MarkdownFileEntry>) {
+            val old = items
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = old.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(o: Int, n: Int): Boolean = old[o].taskId == newItems[n].taskId
+                override fun areContentsTheSame(o: Int, n: Int): Boolean = old[o] == newItems[n]
+            })
+            items = newItems
+            diff.dispatchUpdatesTo(this)
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FileVH {
+            val ctx = parent.context
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = ctx.roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 18)
+                foreground = ctx.ripple()
+                isClickable = true
+                setPadding(ctx.dp(16), ctx.dp(14), ctx.dp(16), ctx.dp(14))
+                layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply {
+                    bottomMargin = ctx.dp(10)
+                }
             }
-        }.getOrNull().orEmpty().ifBlank { file.name }
 
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 18)
-            foreground = ripple()
-            isClickable = true
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            setOnClickListener { showMarkdownPreview(file, taskId, previewTitle) }
+            val iconWrap = FrameLayout(ctx).apply {
+                background = ctx.circleBg(COLOR_FILE_ICON_BG)
+            }
+            val iv = ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_nav_files)
+                setColorFilter(Pal.BLUE)
+                setPadding(ctx.dp(10), ctx.dp(10), ctx.dp(10), ctx.dp(10))
+            }
+            iconWrap.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
+            card.addView(iconWrap, LinearLayout.LayoutParams(ctx.dp(42), ctx.dp(42)))
+
+            val col = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(ctx.dp(14), 0, ctx.dp(8), 0)
+            }
+            val titleTv = ctx.label("", 15.5f, Pal.TEXT, bold = true).apply {
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val metaTv = ctx.label("", 12f, Pal.DIM, mono = true).apply {
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, ctx.dp(3), 0, 0)
+            }
+            col.addView(titleTv)
+            col.addView(metaTv)
+            card.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+            return FileVH(card, titleTv, metaTv)
         }
 
-        val iconWrap = FrameLayout(this).apply {
-            background = circleBg(Color.parseColor("#243054"))
+        override fun onBindViewHolder(holder: FileVH, position: Int) {
+            holder.bind(items[position])
         }
-        val iv = ImageView(this).apply {
-            setImageResource(R.drawable.ic_nav_files)
-            setColorFilter(Pal.BLUE)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-        }
-        iconWrap.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
-        card.addView(iconWrap, LinearLayout.LayoutParams(dp(42), dp(42)))
 
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), 0, dp(8), 0)
-        }
-        col.addView(label(previewTitle, 15.5f, Pal.TEXT, bold = true).apply {
-            maxLines = 1
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        col.addView(label("${file.name} · ${file.length()} B", 12f, Pal.DIM, mono = true).apply {
-            maxLines = 1
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(3), 0, 0)
-        })
-        card.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
-        return card
-    }
+        inner class FileVH(
+            root: View,
+            private val titleTv: TextView,
+            private val metaTv: TextView
+        ) : RecyclerView.ViewHolder(root) {
+            private var current: MarkdownFileEntry? = null
 
-    private fun showMarkdownPreview(file: File, taskId: String, title: String) {
-        val raw = runCatching { file.readText() }.getOrElse { "Не удалось прочитать файл" }
-        val tv = label(raw, 12.5f, Pal.TEXT, mono = true).apply {
-            setPadding(dp(18), dp(8), dp(18), dp(16))
-            setLineSpacing(0f, 1.25f)
-        }
-        val scroll = ScrollView(this).apply { addView(tv) }
-        PaperModal.custom(
-            ctx = this,
-            title = title,
-            contentView = scroll,
-            positiveText = if (selectedFileFolder != Folder.TRASH) "Открыть задачу" else "Закрыть",
-            cancelText = "Закрыть"
-        ) {
-            if (selectedFileFolder != Folder.TRASH) {
-                startActivity(Intent(this, TaskActivity::class.java).putExtra("id", taskId))
+            init {
+                root.setOnClickListener { current?.let(onClick) }
+            }
+
+            fun bind(entry: MarkdownFileEntry) {
+                current = entry
+                titleTv.text = entry.previewTitle
+                metaTv.text = "${entry.file.name} · ${entry.sizeBytes} B"
             }
         }
     }
@@ -1203,6 +1394,71 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(128))
         }
+
+        // Карточка профиля (статична — собираем один раз)
+        val headerCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 20)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        val avatar = FrameLayout(this).apply {
+            background = circleBg(Pal.BLUE)
+        }
+        avatar.addView(
+            label("SD", 18f, Pal.TEXT, bold = true).apply { gravity = Gravity.CENTER },
+            FrameLayout.LayoutParams(MATCH, MATCH)
+        )
+        headerCard.addView(avatar, LinearLayout.LayoutParams(dp(52), dp(52)))
+
+        val infoCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+        }
+        infoCol.addView(label("SavedDo", 19f, Pal.TEXT, bold = true))
+        infoCol.addView(label("Локальный Markdown + AES-256 бэкап", 13f, Pal.DIM).apply {
+            setPadding(0, dp(3), 0, 0)
+        })
+        headerCard.addView(infoCol, LinearLayout.LayoutParams(0, WRAP, 1f))
+        profileContent.addView(headerCard, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            bottomMargin = dp(14)
+        })
+
+        // Мини-статистика (обновляем только TextView значений)
+        val statsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val (activeTile, activeVal) = buildStatTile("В работе", "0", Pal.BLUE)
+        val (doneTile, doneVal) = buildStatTile("Выполнено", "0", Pal.GREEN)
+        val (listsTile, listsVal) = buildStatTile("Списков", "0", Pal.ORANGE)
+        profileActiveStat = activeVal
+        profileDoneStat = doneVal
+        profileListsStat = listsVal
+        statsRow.addView(activeTile, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
+        statsRow.addView(doneTile, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
+        statsRow.addView(listsTile, LinearLayout.LayoutParams(0, WRAP, 1f))
+        profileContent.addView(statsRow, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            bottomMargin = dp(18)
+        })
+
+        profileContent.addView(
+            label("УПРАВЛЕНИЕ", 12.5f, Pal.DIM, bold = true).apply {
+                letterSpacing = 0.05f
+                setPadding(dp(4), dp(4), dp(4), dp(10))
+            }
+        )
+
+        profileContent.addView(buildProfileActionCard(R.drawable.ic_cloud, Pal.BLUE, "Синхронизация и бэкап", "Google Drive и шифрование AES-256") {
+            startActivity(Intent(this, SyncActivity::class.java))
+        })
+        profileContent.addView(buildProfileActionCard(R.drawable.ic_delete, Pal.PINK, "Корзина", "Восстановление удалённых задач") {
+            startActivity(Intent(this, TrashActivity::class.java))
+        })
+        profileContent.addView(buildProfileActionCard(R.drawable.ic_add, Pal.GREEN, "Создать список", "Добавить новый список в «МОИ СПИСКИ»") {
+            showCreateListDialog()
+        })
+        profileContent.addView(buildProfileActionCard(R.drawable.ic_tag, Pal.ORANGE, "Добавить папку", "Новая категория для группировки списков") {
+            showCreateFolderDialog()
+        })
+
         return ScrollView(this).apply {
             visibility = View.GONE
             isVerticalScrollBarEnabled = false
@@ -1217,76 +1473,22 @@ class MainActivity : Activity() {
             val listsCount = listStore.getLists().size
             val foldersCount = listStore.getFolders().size
 
-            profileContent.removeAllViews()
-
-            // Карточка профиля
-            val headerCard = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 20)
-                setPadding(dp(18), dp(18), dp(18), dp(18))
-            }
-            val avatar = FrameLayout(this@MainActivity).apply {
-                background = circleBg(Pal.BLUE)
-            }
-            avatar.addView(
-                label("SD", 18f, Pal.TEXT, bold = true).apply { gravity = Gravity.CENTER },
-                FrameLayout.LayoutParams(MATCH, MATCH)
-            )
-            headerCard.addView(avatar, LinearLayout.LayoutParams(dp(52), dp(52)))
-
-            val infoCol = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), 0, 0, 0)
-            }
-            infoCol.addView(label("SavedDo", 19f, Pal.TEXT, bold = true))
-            infoCol.addView(label("Локальный Markdown + AES-256 бэкап", 13f, Pal.DIM).apply {
-                setPadding(0, dp(3), 0, 0)
-            })
-            headerCard.addView(infoCol, LinearLayout.LayoutParams(0, WRAP, 1f))
-            profileContent.addView(headerCard, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                bottomMargin = dp(14)
-            })
-
-            // Мини-статистика
-            val statsRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-            statsRow.addView(buildStatTile("В работе", (counts.inbox + counts.scheduled).toString(), Pal.BLUE), LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
-            statsRow.addView(buildStatTile("Выполнено", counts.done.toString(), Pal.GREEN), LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
-            statsRow.addView(buildStatTile("Списков", "$listsCount · $foldersCount п.", Pal.ORANGE), LinearLayout.LayoutParams(0, WRAP, 1f))
-            profileContent.addView(statsRow, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-                bottomMargin = dp(18)
-            })
-
-            profileContent.addView(
-                label("УПРАВЛЕНИЕ", 12.5f, Pal.DIM, bold = true).apply {
-                    letterSpacing = 0.05f
-                    setPadding(dp(4), dp(4), dp(4), dp(10))
-                }
-            )
-
-            profileContent.addView(buildProfileActionCard(R.drawable.ic_cloud, Pal.BLUE, "Синхронизация и бэкап", "Google Drive и шифрование AES-256") {
-                startActivity(Intent(this@MainActivity, SyncActivity::class.java))
-            })
-            profileContent.addView(buildProfileActionCard(R.drawable.ic_delete, Pal.PINK, "Корзина", "Восстановление удалённых задач") {
-                startActivity(Intent(this@MainActivity, TrashActivity::class.java))
-            })
-            profileContent.addView(buildProfileActionCard(R.drawable.ic_add, Pal.GREEN, "Создать список", "Добавить новый список в «МОИ СПИСКИ»") {
-                showCreateListDialog()
-            })
-            profileContent.addView(buildProfileActionCard(R.drawable.ic_tag, Pal.ORANGE, "Добавить папку", "Новая категория для группировки списков") {
-                showCreateFolderDialog()
-            })
+            profileActiveStat.text = counts.planned.toString()
+            profileDoneStat.text = counts.done.toString()
+            profileListsStat.text = "$listsCount · $foldersCount п."
         }
     }
 
-    private fun buildStatTile(title: String, value: String, accent: Int): View {
-        return LinearLayout(this).apply {
+    private fun buildStatTile(title: String, value: String, accent: Int): Pair<View, TextView> {
+        val valueTv = label(value, 18f, accent, bold = true)
+        val tile = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 18)
             setPadding(dp(14), dp(14), dp(14), dp(14))
-            addView(label(value, 18f, accent, bold = true))
+            addView(valueTv)
             addView(label(title, 12.5f, Pal.DIM).apply { setPadding(0, dp(4), 0, 0) })
         }
+        return tile to valueTv
     }
 
     private fun buildProfileActionCard(
@@ -1373,7 +1575,7 @@ class MainActivity : Activity() {
             }
             col.addView(iv)
             col.addView(tv)
-            navTabViews[tab] = NavTabViews(col, iv, tv)
+            navTabViews[tab] = NavTabViews(col, iv, tv, roundBg(Pal.NAV_ACTIVE, 28))
             bar.addView(col, LinearLayout.LayoutParams(0, MATCH, 1f))
         }
         return bar
@@ -1395,11 +1597,11 @@ class MainActivity : Activity() {
 
         navTabViews.forEach { (t, views) ->
             val active = t == tab
-            views.root.background = if (active) roundBg(Pal.NAV_ACTIVE, 28) else null
+            views.root.background = if (active) views.activeBg else null
             val color = if (active) Pal.BLUE else Pal.DIM
             views.icon.setColorFilter(color)
             views.label.setTextColor(color)
-            views.label.typeface = if (active) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.DEFAULT
+            views.label.typeface = if (active) Pal.FONT_MEDIUM_BOLD else Typeface.DEFAULT
         }
 
         if (reloadNow) reloadCurrentTab()

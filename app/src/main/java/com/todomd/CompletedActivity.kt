@@ -46,7 +46,7 @@ class CompletedActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = Store(this)
+        store = Store.get(this)
 
         adapter = TaskAdapter(
             this, Mode.DONE,

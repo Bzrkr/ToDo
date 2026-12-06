@@ -87,15 +87,20 @@ object Pal {
     val ATT_CARD_BG = Color.parseColor("#222634")
     val ATT_CARD_STROKE = Color.parseColor("#2F3548")
     val ATT_THUMB_BG = Color.parseColor("#818DB3")
+
+    val FONT_MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    val FONT_MEDIUM_BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
+private val rippleTypedValue = ThreadLocal.withInitial { TypedValue() }
+
 fun Context.ripple(): Drawable? {
-    val a = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
-    val d = a.getDrawable(0)
-    a.recycle()
-    return d
+    val tv = rippleTypedValue.get() ?: TypedValue()
+    return if (theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true) && tv.resourceId != 0) {
+        getDrawable(tv.resourceId)
+    } else null
 }
 
 fun Context.circleBg(fill: Int): GradientDrawable = GradientDrawable().apply {
@@ -509,7 +514,7 @@ fun Activity.showPaperMenu(
             text = item.title
             textSize = 14.5f
             setTextColor(Pal.TEXT)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Pal.FONT_MEDIUM
         }
         row.addView(tv, LinearLayout.LayoutParams(WRAP, WRAP))
 

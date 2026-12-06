@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -34,6 +35,7 @@ class TaskAdapter(
     private var items: MutableList<TaskListItem> = mutableListOf()
     private var highlightQuery: String = ""
     private var today: LocalDate = LocalDate.now()
+    private var now: LocalDateTime = LocalDateTime.now()
 
     private val eventNormalIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_event, Pal.DIM) }
     private val eventOverdueIcon: Drawable by lazy { createSmallIcon(R.drawable.ic_event, Pal.ACCENT_COLOR) }
@@ -50,10 +52,30 @@ class TaskAdapter(
     }
 
     fun set(list: List<TaskListItem>, query: String = "") {
-        items = list.toMutableList()
-        highlightQuery = query.trim()
-        today = LocalDate.now()
-        notifyDataSetChanged()
+        val newQuery = query.trim()
+        val queryChanged = newQuery != highlightQuery
+        val newToday = LocalDate.now()
+        val dateChanged = newToday != today
+        highlightQuery = newQuery
+        today = newToday
+        now = LocalDateTime.now()
+
+        if (items.isEmpty() || queryChanged || dateChanged) {
+            items = list.toMutableList()
+            notifyDataSetChanged()
+        } else {
+            val oldItems = ArrayList(items)
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldItems.size
+                override fun getNewListSize(): Int = list.size
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldItems[oldItemPosition].id == list[newItemPosition].id
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldItems[oldItemPosition] == list[newItemPosition]
+            })
+            items = list.toMutableList()
+            diff.dispatchUpdatesTo(this)
+        }
         onEmptyChanged?.invoke(items.isEmpty())
     }
 
@@ -99,7 +121,7 @@ class TaskAdapter(
         val check = ImageView(ctx)
         val title = TextView(ctx).apply {
             textSize = 16f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Pal.FONT_MEDIUM
             setTextColor(Pal.TEXT)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -234,7 +256,7 @@ class TaskAdapter(
             if (matchSnippet != null) {
                 extra.visibility = View.VISIBLE
                 if (mode == Mode.DONE && c != null) {
-                    val sb = SpannableStringBuilder("Выполнено: ${Fmt.dateTime(c)} · ")
+                    val sb = SpannableStringBuilder("Выполнено: ${Fmt.dateTime(c, today.year)} · ")
                     sb.append(matchSnippet)
                     extra.text = sb
                 } else {
@@ -242,7 +264,7 @@ class TaskAdapter(
                 }
             } else if (mode == Mode.DONE && c != null) {
                 extra.visibility = View.VISIBLE
-                extra.text = "Выполнено: " + Fmt.dateTime(c)
+                extra.text = "Выполнено: " + Fmt.dateTime(c, today.year)
             } else {
                 extra.visibility = View.GONE
             }
@@ -271,7 +293,7 @@ class TaskAdapter(
             val color = if (overdue) Pal.ACCENT_COLOR else Pal.DIM
             appendCachedIcon(sb, if (overdue) eventOverdueIcon else eventNormalIcon)
             val start = sb.length
-            sb.append(" ").append(Fmt.date(d))
+            sb.append(" ").append(Fmt.date(d, today))
             sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         if (t.stepsTotal > 0) {
@@ -281,11 +303,11 @@ class TaskAdapter(
         val rem = t.remindAt
         if (rem != null && mode != Mode.DONE) {
             if (sb.isNotEmpty()) sb.append("  ")
-            val overdue = mode == Mode.PLANNED && rem.isBefore(LocalDateTime.now())
+            val overdue = mode == Mode.PLANNED && rem.isBefore(now)
             val color = if (overdue) Pal.ACCENT_COLOR else Pal.DIM
             appendCachedIcon(sb, if (overdue) alarmOverdueIcon else alarmNormalIcon)
             val start = sb.length
-            sb.append(" ").append(Fmt.reminderShort(rem))
+            sb.append(" ").append(Fmt.reminderShort(rem, today))
             sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         if (t.hasRepeat && mode != Mode.DONE) {
@@ -323,16 +345,5 @@ class TaskAdapter(
             startIndex = index + queryLen
         }
         return spannable
-    }
-
-    private fun extractSnippet(text: String, query: String): String {
-        val lower = text.lowercase()
-        val idx = lower.indexOf(query.lowercase())
-        if (idx == -1) return text.lines().firstOrNull { it.isNotBlank() } ?: ""
-        val start = (idx - 16).coerceAtLeast(0)
-        val end = (idx + query.length + 24).coerceAtMost(text.length)
-        val prefix = if (start > 0) "…" else ""
-        val suffix = if (end < text.length) "…" else ""
-        return prefix + text.substring(start, end).replace('\n', ' ') + suffix
     }
 }

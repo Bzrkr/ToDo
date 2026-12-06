@@ -77,6 +77,13 @@ private val activeCompleteTokens = ConcurrentHashMap<String, Long>()
 class TodoGlanceWidget : GlanceAppWidget() {
 
     companion object {
+        private val textPrimaryProvider = androidx.glance.unit.ColorProvider(R.color.text_primary)
+        private val textDimProvider = androidx.glance.unit.ColorProvider(R.color.text_secondary)
+        private val textDoneProvider = androidx.glance.unit.ColorProvider(R.color.text_done)
+        private val textOverdueProvider = androidx.glance.unit.ColorProvider(R.color.status_overdue)
+        private val starActiveProvider = androidx.glance.unit.ColorProvider(R.color.status_starred)
+        private val starInactiveProvider = androidx.glance.unit.ColorProvider(R.color.star_inactive)
+
         suspend fun refresh(context: Context, glanceId: GlanceId) {
             updateAppWidgetState(context, glanceId) { prefs ->
                 prefs[KEY_VERSION] = (prefs[KEY_VERSION] ?: 0L) + 1L
@@ -86,6 +93,7 @@ class TodoGlanceWidget : GlanceAppWidget() {
 
         suspend fun refreshAll(context: Context) {
             val ids = GlanceAppWidgetManager(context).getGlanceIds(TodoGlanceWidget::class.java)
+            if (ids.isEmpty()) return
             for (glanceId in ids) {
                 refresh(context, glanceId)
             }
@@ -94,7 +102,7 @@ class TodoGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val appContext = context.applicationContext
-        val store = Store(appContext)
+        val store = Store.get(appContext)
         val initialPrefs = getAppWidgetState(appContext, PreferencesGlanceStateDefinition, id)
         val initialDone = initialPrefs[KEY_IS_DONE] ?: false
         val initialVersion = initialPrefs[KEY_VERSION] ?: 0L
@@ -115,14 +123,7 @@ class TodoGlanceWidget : GlanceAppWidget() {
                     loadedKey = key
                 }
             }
-            val today = LocalDate.now()
-
-            val textPrimaryProvider = androidx.glance.unit.ColorProvider(R.color.text_primary)
-            val textDimProvider = androidx.glance.unit.ColorProvider(R.color.text_secondary)
-            val textDoneProvider = androidx.glance.unit.ColorProvider(R.color.text_done)
-            val textOverdueProvider = androidx.glance.unit.ColorProvider(R.color.status_overdue)
-            val starActiveProvider = androidx.glance.unit.ColorProvider(R.color.status_starred)
-            val starInactiveProvider = androidx.glance.unit.ColorProvider(R.color.star_inactive)
+            val today = remember(version) { LocalDate.now() }
 
             Box(
                 modifier = GlanceModifier
@@ -208,12 +209,12 @@ class TodoGlanceWidget : GlanceAppWidget() {
                                         append("${task.stepsDone}/${task.stepsTotal} ")
                                     }
                                     if (due != null) {
-                                        append(Fmt.date(due))
+                                        append(Fmt.date(due, today))
                                     }
                                     val c = task.completed
                                     if (isDone && c != null) {
                                         if (isNotEmpty()) append(" · ")
-                                        append("Выполнено: ").append(Fmt.dateTime(c))
+                                        append("Выполнено: ").append(Fmt.dateTime(c, today.year))
                                     }
                                 }
 
@@ -379,7 +380,7 @@ class ToggleCompleteAction : ActionCallback {
         }
         if (shouldCommit) {
             val res = withContext(Dispatchers.IO) {
-                val store = Store(context)
+                val store = Store.get(context)
                 if (isDone) store.restore(id) else store.complete(id)
             }
             if (res == null) {
@@ -393,7 +394,7 @@ class ToggleStarAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val id = parameters[PARAM_TASK_ID] ?: return
         withContext(Dispatchers.IO) {
-            Store(context).toggleStar(id)
+            Store.get(context).toggleStar(id)
         }
         TodoGlanceWidget.refresh(context, glanceId)
     }

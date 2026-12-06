@@ -47,6 +47,7 @@ data class TabCounts(
 )
 
 data class HomeCounts(
+    val planned: Int,
     val scheduled: Int,
     val inbox: Int,
     val starred: Int,
@@ -161,6 +162,12 @@ interface TaskDao {
     @Query("UPDATE tasks SET listId = NULL, updatedAt = :now WHERE listId = :listId")
     suspend fun clearListId(listId: String, now: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM tasks WHERE listId = :listId")
+    suspend fun getEntitiesByListId(listId: String): List<TaskEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM tasks WHERE id = :id AND folder = :folder)")
+    suspend fun existsInFolder(id: String, folder: Folder): Boolean
+
     @Query("SELECT * FROM tasks WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): TaskEntity?
 
@@ -175,6 +182,7 @@ interface TaskDao {
 
     @Query(
         "SELECT " +
+            "COALESCE(SUM(CASE WHEN folder = 'PLANNED' THEN 1 ELSE 0 END), 0) AS planned, " +
             "COALESCE(SUM(CASE WHEN folder = 'PLANNED' AND due IS NOT NULL THEN 1 ELSE 0 END), 0) AS scheduled, " +
             "COALESCE(SUM(CASE WHEN folder = 'PLANNED' AND (listId IS NULL OR listId = '') THEN 1 ELSE 0 END), 0) AS inbox, " +
             "COALESCE(SUM(CASE WHEN folder = 'PLANNED' AND starred = 1 THEN 1 ELSE 0 END), 0) AS starred, " +
@@ -206,6 +214,9 @@ interface TaskDao {
 
     @Query("DELETE FROM tasks WHERE folder = 'TRASH' AND updatedAt < :cutoff")
     suspend fun deleteExpiredTrash(cutoff: Long): Int
+
+    @Query("SELECT id FROM tasks WHERE folder = 'PLANNED' AND fromId = :fromId")
+    suspend fun getGeneratedRepeatIds(fromId: String): List<String>
 
     @Query("DELETE FROM tasks WHERE folder = 'PLANNED' AND fromId = :fromId")
     suspend fun deleteGeneratedRepeat(fromId: String)

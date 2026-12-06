@@ -19,13 +19,17 @@ import com.todomd.sync.SyncPayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class SyncActivity : Activity() {
-    private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private lateinit var store: Store
     private lateinit var driveClient: GoogleDriveClient
+    private var busy = false
 
     private lateinit var accountLabel: TextView
     private lateinit var signInBtn: TextView
@@ -37,7 +41,7 @@ class SyncActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = Store(this)
+        store = Store.get(this)
         driveClient = GoogleDriveClient(this)
 
         val root = LinearLayout(this).apply {
@@ -206,100 +210,154 @@ class SyncActivity : Activity() {
     }
 
     private fun uploadToDrive() {
+        if (busy) return
         val account = GoogleSignIn.getLastSignedInAccount(this)
         if (account == null) {
             paperToast("Сначала подключите Google Аккаунт")
             return
         }
         requirePassword { pass ->
+            if (busy) return@requirePassword
+            busy = true
             scope.launch {
                 statusText.text = "Шифрование и выгрузка в облако..."
-                runCatching {
-                    val json = SyncPayload.serialize(store)
-                    val encrypted = CryptoManager.encrypt(json.toByteArray(Charsets.UTF_8), pass)
-                    val accountObj = account.account ?: android.accounts.Account(account.email ?: "", "com.google")
-                    val token = driveClient.getAccessToken(accountObj)
-                    driveClient.uploadBackup(token, encrypted)
-                }.onSuccess {
-                    statusText.text = "Успешно выгружено в Google Drive"
-                    paperToast("Бэкап сохранён в защищённое облако")
-                }.onFailure {
-                    statusText.text = "Ошибка: ${it.localizedMessage}"
-                    paperToast("Ошибка: ${it.localizedMessage}", isLong = true)
+                try {
+                    runCatching {
+                        val json = SyncPayload.serialize(store)
+                        val encrypted = withContext(Dispatchers.Default) {
+                            CryptoManager.encrypt(json.toByteArray(Charsets.UTF_8), pass)
+                        }
+                        val accountObj = account.account ?: android.accounts.Account(account.email ?: "", "com.google")
+                        val token = driveClient.getAccessToken(accountObj)
+                        driveClient.uploadBackup(token, encrypted)
+                    }.onSuccess {
+                        statusText.text = "Успешно выгружено в Google Drive"
+                        paperToast("Бэкап сохранён в защищённое облако")
+                    }.onFailure {
+                        statusText.text = "Ошибка: ${it.localizedMessage}"
+                        paperToast("Ошибка: ${it.localizedMessage}", isLong = true)
+                    }
+                } finally {
+                    busy = false
                 }
             }
         }
     }
 
     private fun downloadFromDrive() {
+        if (busy) return
         val account = GoogleSignIn.getLastSignedInAccount(this)
         if (account == null) {
             paperToast("Сначала подключите Google Аккаунт")
             return
         }
         requirePassword { pass ->
+            if (busy) return@requirePassword
+            busy = true
             scope.launch {
                 statusText.text = "Загрузка бэкапа из Google Drive..."
-                runCatching {
-                    val accountObj = account.account ?: android.accounts.Account(account.email ?: "", "com.google")
-                    val token = driveClient.getAccessToken(accountObj)
-                    val fileId = driveClient.findBackupFileId(token)
-                        ?: throw IllegalStateException("Бэкап в Google Drive не найден")
-                    val encrypted = driveClient.downloadBackup(token, fileId)
-                    val decrypted = CryptoManager.decrypt(encrypted, pass)
-                    val json = String(decrypted, Charsets.UTF_8)
-                    SyncPayload.deserializeAndApply(store, json)
-                }.onSuccess { count ->
-                    statusText.text = "Успешно восстановлено задач: $count"
-                    paperToast("Восстановлено $count задач")
-                }.onFailure {
-                    statusText.text = "Ошибка: ${it.localizedMessage}"
-                    paperToast("Ошибка дешифровки или загрузки: ${it.localizedMessage}", isLong = true)
+                try {
+                    runCatching {
+                        val accountObj = account.account ?: android.accounts.Account(account.email ?: "", "com.google")
+                        val token = driveClient.getAccessToken(accountObj)
+                        val fileId = driveClient.findBackupFileId(token)
+                            ?: throw IllegalStateException("Бэкап в Google Drive не найден")
+                        val encrypted = driveClient.downloadBackup(token, fileId)
+                        val json = withContext(Dispatchers.Default) {
+                            String(CryptoManager.decrypt(encrypted, pass), Charsets.UTF_8)
+                        }
+                        SyncPayload.deserializeAndApply(store, json)
+                    }.onSuccess { count ->
+                        statusText.text = "Успешно восстановлено задач: $count"
+                        paperToast("Восстановлено $count задач")
+                    }.onFailure {
+                        statusText.text = "Ошибка: ${it.localizedMessage}"
+                        paperToast("Ошибка дешифровки или загрузки: ${it.localizedMessage}", isLong = true)
+                    }
+                } finally {
+                    busy = false
                 }
             }
         }
     }
 
     private fun exportLocalFile() {
+        if (busy) return
         requirePassword { pass ->
-            runCatching {
-                val json = SyncPayload.serialize(store)
-                val encrypted = CryptoManager.encrypt(json.toByteArray(Charsets.UTF_8), pass)
-                val dir = getExternalFilesDir(null) ?: filesDir
-                val file = File(dir, "todomd_backup_${System.currentTimeMillis()}.enc")
-                file.writeBytes(encrypted)
-                statusText.text = "Экспортировано: ${file.name}"
-                paperToast("Файл сохранён:\n${file.absolutePath}", isLong = true)
-            }.onFailure {
-                paperToast("Ошибка экспорта: ${it.localizedMessage}", isLong = true)
+            if (busy) return@requirePassword
+            busy = true
+            scope.launch {
+                statusText.text = "Шифрование и сохранение файла..."
+                try {
+                    runCatching {
+                        val json = SyncPayload.serialize(store)
+                        val encrypted = withContext(Dispatchers.Default) {
+                            CryptoManager.encrypt(json.toByteArray(Charsets.UTF_8), pass)
+                        }
+                        withContext(Dispatchers.IO) {
+                            val dir = getExternalFilesDir(null) ?: filesDir
+                            val file = File(dir, "todomd_backup_${System.currentTimeMillis()}.enc")
+                            file.writeBytes(encrypted)
+                            file
+                        }
+                    }.onSuccess { file ->
+                        statusText.text = "Экспортировано: ${file.name}"
+                        paperToast("Файл сохранён:\n${file.absolutePath}", isLong = true)
+                    }.onFailure {
+                        statusText.text = "Ошибка экспорта: ${it.localizedMessage}"
+                        paperToast("Ошибка экспорта: ${it.localizedMessage}", isLong = true)
+                    }
+                } finally {
+                    busy = false
+                }
             }
         }
     }
 
     private fun importLocalFile() {
-        val dir = getExternalFilesDir(null) ?: filesDir
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".enc") } ?: emptyArray()
-        if (files.isEmpty()) {
-            paperToast("Файлы *.enc не найдены в ${dir.name}", isLong = true)
-            return
-        }
+        if (busy) return
+        scope.launch {
+            val (dirName, files) = withContext(Dispatchers.IO) {
+                val dir = getExternalFilesDir(null) ?: filesDir
+                val list = dir.listFiles { f -> f.isFile && f.name.endsWith(".enc") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?: emptyList()
+                dir.name to list
+            }
+            if (files.isEmpty()) {
+                paperToast("Файлы *.enc не найдены в $dirName", isLong = true)
+                return@launch
+            }
 
-        PaperModal.actions(
-            ctx = this,
-            title = "Выберите файл бэкапа",
-            items = files.map { it.name }
-        ) { which ->
-            val selectedFile = files[which]
-            requirePassword { pass ->
-                runCatching {
-                    val encrypted = selectedFile.readBytes()
-                    val decrypted = CryptoManager.decrypt(encrypted, pass)
-                    val json = String(decrypted, Charsets.UTF_8)
-                    val count = SyncPayload.deserializeAndApply(store, json)
-                    statusText.text = "Импортировано $count задач из ${selectedFile.name}"
-                    paperToast("Восстановлено $count задач")
-                }.onFailure {
-                    paperToast("Не удалось расшифровать: неверный пароль или повреждённый файл", isLong = true)
+            PaperModal.actions(
+                ctx = this@SyncActivity,
+                title = "Выберите файл бэкапа",
+                items = files.map { it.name }
+            ) { which ->
+                val selectedFile = files[which]
+                requirePassword { pass ->
+                    if (busy) return@requirePassword
+                    busy = true
+                    scope.launch {
+                        statusText.text = "Расшифровка и импорт..."
+                        try {
+                            runCatching {
+                                val encrypted = withContext(Dispatchers.IO) { selectedFile.readBytes() }
+                                val json = withContext(Dispatchers.Default) {
+                                    String(CryptoManager.decrypt(encrypted, pass), Charsets.UTF_8)
+                                }
+                                SyncPayload.deserializeAndApply(store, json)
+                            }.onSuccess { count ->
+                                statusText.text = "Импортировано $count задач из ${selectedFile.name}"
+                                paperToast("Восстановлено $count задач")
+                            }.onFailure {
+                                statusText.text = "Ошибка расшифровки"
+                                paperToast("Не удалось расшифровать: неверный пароль или повреждённый файл", isLong = true)
+                            }
+                        } finally {
+                            busy = false
+                        }
+                    }
                 }
             }
         }
@@ -307,6 +365,6 @@ class SyncActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        scope.coroutineContext[Job]?.cancel()
+        scope.cancel()
     }
 }

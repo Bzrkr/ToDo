@@ -28,7 +28,7 @@ class WidgetService : RemoteViewsService() {
         override fun onDataSetChanged() {
             done = TodoWidget.isDone(ctx, widgetId)
             today = LocalDate.now()
-            val store = Store(ctx)
+            val store = Store.get(ctx)
             items = runBlocking { store.widgetItems(done) }
         }
 
@@ -53,9 +53,9 @@ class WidgetService : RemoteViewsService() {
             val d = t.due
             val sb = StringBuilder("Задачи")
             if (t.stepsTotal > 0) sb.append(" · ✓ ${t.stepsDone}/${t.stepsTotal}")
-            if (d != null) sb.append(" · ").append(Fmt.date(d))
+            if (d != null) sb.append(" · ").append(Fmt.date(d, today))
             val c = t.completed
-            if (done && c != null) sb.append("\nВыполнено: ").append(Fmt.dateTime(c))
+            if (done && c != null) sb.append("\nВыполнено: ").append(Fmt.dateTime(c, today.year))
             rv.setTextViewText(R.id.w_item_sub, sb.toString())
             val overdue = d != null && d.isBefore(today)
             rv.setTextColor(R.id.w_item_sub, if (overdue) Pal.RED else Pal.DIM)

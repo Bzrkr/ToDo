@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextUtils
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -47,6 +48,13 @@ class TaskActivity : Activity() {
     companion object {
         private const val REQ_NOTIF_PERM = 101
         private const val REQ_PICK_ATTACHMENT = 402
+        private val WHITESPACE_REGEX = Regex("""\s{2,}""")
+
+        private val thumbCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(
+            ((Runtime.getRuntime().maxMemory() / 1024L).toInt() / 16).coerceIn(2048, 8192)
+        ) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
     }
 
     private lateinit var store: Store
@@ -87,8 +95,8 @@ class TaskActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupSystemBars(Pal.DETAIL_HEADER)
-        store = Store(this)
-        listStore = ListStore(this)
+        store = Store.get(this)
+        listStore = ListStore.get(this)
 
         val taskId = savedInstanceState?.getString("task_id") ?: intent.getStringExtra("id")
         val found = taskId?.let { store.find(it) }
@@ -171,6 +179,7 @@ class TaskActivity : Activity() {
 
         setContentView(root)
         refreshAll()
+        renderAttachments()
         if (!saved) titleEdit.requestFocus()
     }
 
@@ -613,7 +622,6 @@ class TaskActivity : Activity() {
         }
 
         updateSubtaskProgress()
-        renderAttachments()
     }
 
     private fun updateSubtaskProgress() {
@@ -705,10 +713,21 @@ class TaskActivity : Activity() {
         thumbContainer.addView(thumbImage, FrameLayout.LayoutParams(MATCH, MATCH))
 
         if (att.isImage) {
-            val file = store.resolveAttachmentFile(att.uri)
-            if (file != null) {
+            val targetPx = dp(64)
+            val cacheKey = "${att.uri}|$targetPx"
+            val cached = thumbCache.get(cacheKey)
+            if (cached != null && !cached.isRecycled) {
+                thumbImage.setImageBitmap(cached)
+                thumbImage.visibility = View.VISIBLE
+                thumbGlyph.visibility = View.GONE
+            } else {
                 uiScope.launch {
-                    val bmp = withContext(Dispatchers.IO) { decodeSampledBitmap(file, dp(64), dp(64)) }
+                    val bmp = withContext(Dispatchers.IO) {
+                        val file = store.resolveAttachmentFile(att.uri) ?: return@withContext null
+                        decodeSampledBitmap(file, targetPx, targetPx)?.also {
+                            thumbCache.put(cacheKey, it)
+                        }
+                    }
                     if (bmp != null) {
                         thumbImage.setImageBitmap(bmp)
                         thumbImage.visibility = View.VISIBLE
@@ -725,7 +744,7 @@ class TaskActivity : Activity() {
             text = att.name
             textSize = 14.5f
             setTextColor(Pal.TEXT)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Pal.FONT_MEDIUM
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = dp(116)
@@ -753,26 +772,41 @@ class TaskActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(6), dp(20), dp(14))
         }
-        val file = store.resolveAttachmentFile(att.uri)
-        if (att.isImage && file != null) {
-            val img = ImageView(this).apply {
+        var previewImg: ImageView? = null
+        if (att.isImage) {
+            previewImg = ImageView(this).apply {
                 adjustViewBounds = true
                 maxHeight = dp(320)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 background = roundBg(Pal.DETAIL_BG, 12)
+                visibility = View.GONE
             }
-            box.addView(img, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
-            uiScope.launch {
-                val bmp = withContext(Dispatchers.IO) { decodeSampledBitmap(file, 900, 900) }
-                if (bmp != null) img.setImageBitmap(bmp)
-            }
+            box.addView(previewImg, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
         }
-        val metaLines = buildString {
+        val baseMeta = buildString {
             append(if (att.isImage) "Изображение" else if (att.isPdf) "PDF-документ" else "Файл")
             if (att.sizeBytes > 0L) append(" · ${Fmt.fileSize(att.sizeBytes)}")
-            if (file == null) append("\nФайл не найден на устройстве")
         }
-        box.addView(label(metaLines, 14f, Pal.DIM))
+        val metaTv = label(baseMeta, 14f, Pal.DIM)
+        box.addView(metaTv)
+
+        uiScope.launch {
+            val (exists, bmp) = withContext(Dispatchers.IO) {
+                val file = store.resolveAttachmentFile(att.uri)
+                if (file == null) {
+                    false to null
+                } else {
+                    val decoded = if (att.isImage) decodeSampledBitmap(file, 900, 900) else null
+                    true to decoded
+                }
+            }
+            if (!exists) {
+                metaTv.text = "$baseMeta\nФайл не найден на устройстве"
+            } else if (bmp != null && previewImg != null) {
+                previewImg.setImageBitmap(bmp)
+                previewImg.visibility = View.VISIBLE
+            }
+        }
 
         PaperModal.custom(
             ctx = this,
@@ -1001,8 +1035,8 @@ class TaskActivity : Activity() {
 
     private fun removeTagFromEditors(tag: String) {
         val regex = Regex("""(^|\s)#${Regex.escape(tag)}(?=\s|$)""", RegexOption.IGNORE_CASE)
-        titleEdit.setText(titleEdit.text.toString().replace(regex, " ").trim().replace(Regex("""\s{2,}"""), " "))
-        noteEdit.setText(noteEdit.text.toString().replace(regex, " ").trim().replace(Regex("""\s{2,}"""), " "))
+        titleEdit.setText(titleEdit.text.toString().replace(regex, " ").trim().replace(WHITESPACE_REGEX, " "))
+        noteEdit.setText(noteEdit.text.toString().replace(regex, " ").trim().replace(WHITESPACE_REGEX, " "))
     }
 
     // ---------- Подзадачи ----------
@@ -1126,8 +1160,7 @@ class TaskActivity : Activity() {
         if (skipSave) return
         collect()
         if (task.title.isBlank()) return
-        if (saved && !store.exists(task.id, folder)) return
-        store.save(task, folder)
+        store.saveAsync(task, folder, requireExisting = saved)
         saved = true
     }
 
@@ -1145,8 +1178,8 @@ class TaskActivity : Activity() {
         persist()
         if (!saved) return
         when (folder) {
-            Folder.PLANNED -> store.complete(task.id)
-            Folder.DONE -> store.restore(task.id)
+            Folder.PLANNED -> store.completeAsync(task.id)
+            Folder.DONE -> store.restoreAsync(task.id)
             else -> {}
         }
         skipSave = true
@@ -1155,7 +1188,7 @@ class TaskActivity : Activity() {
 
     private fun deleteTask() {
         skipSave = true
-        if (saved) store.trash(task.id)
+        if (saved) store.trashAsync(task.id)
         finish()
     }
 }
