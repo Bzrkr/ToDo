@@ -66,6 +66,19 @@ object Md {
         if (t.note.isNotBlank()) {
             sb.append("\n## Заметка\n").append(t.note.trim()).append('\n')
         }
+        if (t.attachments.isNotEmpty()) {
+            sb.append("\n## Вложения\n")
+            for (att in t.attachments) {
+                val safeName = att.name.replace("|", " ").replace('\n', ' ').trim()
+                val safeMime = att.mime.replace("|", "").replace('\n', ' ').trim()
+                val safeUri = att.uri.replace("|", "").replace('\n', ' ').trim()
+                sb.append("- ").append(safeName)
+                    .append(" | ").append(safeMime)
+                    .append(" | ").append(att.sizeBytes)
+                    .append(" | ").append(safeUri)
+                    .append('\n')
+            }
+        }
         return sb.toString()
     }
 
@@ -86,20 +99,46 @@ object Md {
 
         var title = ""
         val steps = mutableListOf<Step>()
+        val attachments = mutableListOf<TaskAttachment>()
         val note = StringBuilder()
-        var inNote = false
+        var section = 0 // 0 = body, 1 = note, 2 = attachments
         while (i < lines.size) {
             val l = lines[i++]
-            if (inNote) {
-                note.append(l).append('\n')
+            if (l.startsWith("## Заметка")) {
+                section = 1
                 continue
             }
-            when {
-                l.startsWith("## Заметка") -> inNote = true
-                title.isEmpty() && l.startsWith("# ") ->
-                    title = l.substring(2).trim().removePrefix("~~").removeSuffix("~~")
-                l.startsWith("- [ ] ") -> steps.add(Step(l.substring(6), false))
-                l.startsWith("- [x] ") || l.startsWith("- [X] ") -> steps.add(Step(l.substring(6), true))
+            if (l.startsWith("## Вложения")) {
+                section = 2
+                continue
+            }
+            when (section) {
+                1 -> note.append(l).append('\n')
+                2 -> {
+                    val trimmed = l.trim()
+                    if (trimmed.startsWith("- ")) {
+                        val parts = trimmed.removePrefix("- ").split(" | ")
+                        val name = parts.getOrNull(0)?.trim().orEmpty()
+                        if (name.isNotEmpty()) {
+                            attachments.add(
+                                TaskAttachment(
+                                    name = name,
+                                    mime = parts.getOrNull(1)?.trim().orEmpty(),
+                                    sizeBytes = parts.getOrNull(2)?.trim()?.toLongOrNull() ?: 0L,
+                                    uri = parts.getOrNull(3)?.trim().orEmpty()
+                                )
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    when {
+                        title.isEmpty() && l.startsWith("# ") ->
+                            title = l.substring(2).trim().removePrefix("~~").removeSuffix("~~")
+                        l.startsWith("- [ ] ") -> steps.add(Step(l.substring(6), false))
+                        l.startsWith("- [x] ") || l.startsWith("- [X] ") -> steps.add(Step(l.substring(6), true))
+                    }
+                }
             }
         }
         if (title.isEmpty()) title = "Без названия"
@@ -133,7 +172,8 @@ object Md {
             from = meta["from"],
             steps = steps,
             note = note.toString().trim(),
-            listId = meta["list"]?.takeIf { it.isNotBlank() }
+            listId = meta["list"]?.takeIf { it.isNotBlank() },
+            attachments = attachments
         )
     }
 }

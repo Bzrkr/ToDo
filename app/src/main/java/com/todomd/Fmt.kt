@@ -57,6 +57,56 @@ object Fmt {
         }
     }
 
+    private val dayMonthUpperFmt = DateTimeFormatter.ofPattern("d MMMM", ru)
+    private val shortDayMonthFmt = DateTimeFormatter.ofPattern("d MMM", ru)
+    private val weekdayShortDayFmt = DateTimeFormatter.ofPattern("EE, d MMM", ru)
+
+    fun dayMonthUpper(d: LocalDate): String = dayMonthUpperFmt.format(d).uppercase(ru)
+
+    fun groupDivider(d: LocalDate?): String {
+        if (d == null) return "Без срока"
+        val today = LocalDate.now()
+        val shortDate = shortDayMonthFmt.format(d).trimEnd('.')
+        return when (d) {
+            today -> "Сегодня, $shortDate"
+            today.plusDays(1) -> "Завтра, $shortDate"
+            today.minusDays(1) -> "Вчера, $shortDate"
+            else -> weekdayShortDayFmt.format(d).replaceFirstChar { it.uppercaseChar() }.trimEnd('.')
+        }
+    }
+
+    fun timeOnly(t: LocalDateTime): String = timeFmt.format(t)
+
+    fun dueChipLabel(due: LocalDate?, remindAt: LocalDateTime?): String {
+        if (due == null && remindAt == null) return "Срок"
+        val date = due ?: remindAt!!.toLocalDate()
+        val base = dueWord(date).replaceFirstChar { it.uppercaseChar() }
+        return if (remindAt != null) "$base, ${timeFmt.format(remindAt)}" else base
+    }
+
+    fun pluralTasks(count: Int): String = "$count ${pluralRu(count, "задача", "задачи", "задач")}"
+
+    fun pluralSubtasks(done: Int, total: Int): String =
+        "$done из $total ${pluralRu(total, "подзадачи", "подзадач", "подзадач")}"
+
+    private fun pluralRu(count: Int, one: String, few: String, many: String): String {
+        val abs = kotlin.math.abs(count) % 100
+        val n1 = abs % 10
+        return when {
+            abs in 11..19 -> many
+            n1 in 2..4 -> few
+            n1 == 1 -> one
+            else -> many
+        }
+    }
+
+    fun fileSize(bytes: Long): String {
+        if (bytes <= 0L) return "Файл"
+        if (bytes < 1024L) return "$bytes B"
+        if (bytes < 1024L * 1024L) return "${bytes / 1024L} KB"
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
     fun repeat(r: Repeat): String {
         val n = r.interval
         val base = when (r.unit) {

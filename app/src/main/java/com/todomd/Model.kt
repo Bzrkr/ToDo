@@ -58,6 +58,24 @@ class Repeat(
     }
 }
 
+data class TaskAttachment(
+    val uri: String,
+    val name: String,
+    val mime: String = "",
+    val sizeBytes: Long = 0L
+) {
+    val isImage: Boolean
+        get() = mime.startsWith("image/", ignoreCase = true) ||
+            name.endsWith(".jpg", true) ||
+            name.endsWith(".jpeg", true) ||
+            name.endsWith(".png", true) ||
+            name.endsWith(".webp", true)
+
+    val isPdf: Boolean
+        get() = mime.equals("application/pdf", ignoreCase = true) ||
+            name.endsWith(".pdf", true)
+}
+
 class Task(
     val id: String,
     var title: String,
@@ -71,7 +89,8 @@ class Task(
     var from: String? = null,
     val steps: MutableList<Step> = mutableListOf(),
     var note: String = "",
-    var listId: String? = null
+    var listId: String? = null,
+    val attachments: MutableList<TaskAttachment> = mutableListOf()
 ) {
     /** Новая копия для следующего повтора или null, если повтора нет / он закончился. */
     fun next(today: LocalDate): Task? {
@@ -91,7 +110,8 @@ class Task(
             from = id,
             steps = steps.map { Step(it.text, false) }.toMutableList(),
             note = note,
-            listId = listId
+            listId = listId,
+            attachments = attachments.map { it.copy() }.toMutableList()
         )
     }
 }
@@ -100,7 +120,7 @@ private val ID_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HH
 
 fun newId(): String = LocalDateTime.now().format(ID_FMT) + "-" + (1000..9999).random()
 
-/** Облегчённая модель задачи для списков (без текста заметки и списка шагов). */
+/** Облегчённая модель задачи для списков. */
 data class TaskListItem(
     val id: String,
     val title: String,
@@ -113,5 +133,7 @@ data class TaskListItem(
     val stepsTotal: Int = 0,
     val tags: List<String> = emptyList(),
     val matchSnippet: String? = null,
-    val listId: String? = null
+    val listId: String? = null,
+    val notePreview: String = "",
+    val attachmentsCount: Int = 0
 )

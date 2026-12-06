@@ -53,6 +53,40 @@ object Pal {
     val NAV_STROKE = Color.parseColor("#3D3F49")
     val NAV_ACTIVE = Color.parseColor("#373A4A")
     val DOT_INACTIVE = Color.parseColor("#3A3C45")
+
+    // Redesigned Task List (image 2) & Task Detail (image 1) surfaces
+    val LIST_CARD = Color.parseColor("#1A1C24")
+    val LIST_CARD_STROKE = Color.parseColor("#262A36")
+    val LIST_CHIP_BG = Color.parseColor("#242733")
+    val TIME_CHIP_BG = Color.parseColor("#1D2847")
+    val TIME_CHIP_TEXT = Color.parseColor("#6F96FF")
+    val IMPORTANT_BG = Color.parseColor("#4A202B")
+    val IMPORTANT_TEXT = Color.parseColor("#FF758F")
+    val GREEN_TRACK = Color.parseColor("#2A2D39")
+    val GREEN_FILL = Color.parseColor("#34C759")
+    val GREEN_TINT_BG = Color.parseColor("#1C452D")
+    val BLUE_BTN = Color.parseColor("#3E6DFF")
+    val BLUE_ICON_BG = Color.parseColor("#1D2847")
+    val INPUT_PILL_BG = Color.parseColor("#191B23")
+    val INPUT_PILL_STROKE = Color.parseColor("#2C3040")
+    val DATE_PILL_BG = Color.parseColor("#191B22")
+    val DATE_PILL_STROKE = Color.parseColor("#292C38")
+
+    val DETAIL_BG = Color.parseColor("#12141C")
+    val DETAIL_HEADER = Color.parseColor("#171A24")
+    val DETAIL_HEADER_STROKE = Color.parseColor("#232736")
+    val DETAIL_CARD = Color.parseColor("#1C1F2B")
+    val DETAIL_CARD_STROKE = Color.parseColor("#272B3C")
+    val DETAIL_TILE = Color.parseColor("#272C3E")
+    val DETAIL_TILE_SUBTLE = Color.parseColor("#232735")
+    val DETAIL_ACCENT = Color.parseColor("#8E9EFF")
+    val DETAIL_PROG_START = Color.parseColor("#8E76FF")
+    val DETAIL_PROG_END = Color.parseColor("#6392FF")
+    val DETAIL_CHECK_FILL = Color.parseColor("#738BFF")
+    val DETAIL_RING = Color.parseColor("#8D94AA")
+    val ATT_CARD_BG = Color.parseColor("#222634")
+    val ATT_CARD_STROKE = Color.parseColor("#2F3548")
+    val ATT_THUMB_BG = Color.parseColor("#818DB3")
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -79,6 +113,18 @@ fun Context.roundStrokeBg(fill: Int, strokeColor: Int, strokeDp: Float = 1f, rad
         setColor(fill)
         cornerRadius = dp(radiusDp).toFloat()
         setStroke(dp(strokeDp.toInt()).coerceAtLeast(1), strokeColor)
+    }
+
+fun Context.ringCircleBg(strokeColor: Int, strokeDp: Float = 2f, fill: Int = Color.TRANSPARENT): GradientDrawable =
+    GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(fill)
+        setStroke((strokeDp * resources.displayMetrics.density + 0.5f).toInt().coerceAtLeast(2), strokeColor)
+    }
+
+fun Context.gradientRoundBg(startColor: Int, endColor: Int, radiusDp: Int = 8): GradientDrawable =
+    GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(startColor, endColor)).apply {
+        cornerRadius = dp(radiusDp).toFloat()
     }
 
 fun Context.label(text: CharSequence, sp: Float, color: Int, bold: Boolean = false, mono: Boolean = false): TextView =
@@ -193,10 +239,10 @@ fun TextView.strike(on: Boolean) {
     else paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
 }
 
-fun Activity.setupSystemBars() {
+fun Activity.setupSystemBars(bgColor: Int = Pal.BG) {
     try {
-        window.statusBarColor = Pal.BG
-        window.navigationBarColor = Pal.BG
+        window.statusBarColor = bgColor
+        window.navigationBarColor = bgColor
     } catch (_: Exception) {}
 }
 

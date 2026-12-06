@@ -1,6 +1,8 @@
 package com.todomd
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.todomd.data.AppDatabase
 import com.todomd.data.HomeCounts
 import com.todomd.data.TabCounts
@@ -15,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -26,6 +29,7 @@ class Store(context: Context) {
     val dao: TaskDao = db.taskDao()
 
     private val root: File = app.getExternalFilesDir(null) ?: app.filesDir
+    private val attachmentsDir: File = File(root, "attachments")
     private val dirs = mapOf(
         Folder.PLANNED to File(root, "ЗапланированоToDo"),
         Folder.DONE to File(root, "ЗавершеноToDo"),
@@ -54,6 +58,7 @@ class Store(context: Context) {
     init {
         if (!dirsReady) {
             dirs.values.forEach { it.mkdirs() }
+            attachmentsDir.mkdirs()
             dirsReady = true
         }
         migrateFromFilesIfNeeded()
@@ -244,6 +249,11 @@ class Store(context: Context) {
         rows.map { it.toListItem() }
     }
 
+    suspend fun doneTodayListItems(): List<TaskListItem> = withContext(Dispatchers.IO) {
+        val todayPrefix = LocalDate.now().toString()
+        dao.getDoneTodayList(todayPrefix).map { it.toListItem() }
+    }
+
     suspend fun doneListItems(sort: Int, limit: Int, offset: Int): List<TaskListItem> = withContext(Dispatchers.IO) {
         val rows = when (sort) {
             0 -> dao.getDoneListByDue(limit, offset)
@@ -288,7 +298,9 @@ class Store(context: Context) {
                 stepsTotal = total,
                 tags = Tags.parseRaw(row.tagsRaw),
                 matchSnippet = snippet,
-                listId = row.listId
+                listId = row.listId,
+                notePreview = firstNoteLine(row.note),
+                attachmentsCount = TaskEntity.countAttachments(row.attachmentsRaw)
             )
             matched.add(item to row.title.startsWith(q, ignoreCase = true))
         }
@@ -313,6 +325,11 @@ class Store(context: Context) {
         sorted.map { it.first }
     }
 
+    private fun firstNoteLine(note: String): String {
+        if (note.isBlank()) return ""
+        return note.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+
     private fun TaskListRow.toListItem(): TaskListItem {
         val (done, total) = countSteps(stepsRaw)
         return TaskListItem(
@@ -326,7 +343,9 @@ class Store(context: Context) {
             stepsDone = done,
             stepsTotal = total,
             tags = Tags.parseRaw(tagsRaw),
-            listId = listId
+            listId = listId,
+            notePreview = firstNoteLine(note),
+            attachmentsCount = TaskEntity.countAttachments(attachmentsRaw)
         )
     }
 
@@ -478,11 +497,90 @@ class Store(context: Context) {
         title: String,
         due: LocalDate? = null,
         starred: Boolean = false,
-        listId: String? = null
+        listId: String? = null,
+        remindAt: LocalDateTime? = null,
+        repeat: Repeat? = null,
+        note: String = "",
+        attachments: List<TaskAttachment> = emptyList()
     ): Task {
-        val t = Task(newId(), title.trim(), due, starred = starred, listId = listId)
+        val t = Task(
+            id = newId(),
+            title = title.trim(),
+            due = due,
+            remindAt = remindAt,
+            starred = starred,
+            repeat = repeat,
+            note = note.trim(),
+            listId = listId,
+            attachments = attachments.toMutableList()
+        )
         save(t, Folder.PLANNED)
         return t
+    }
+
+    fun importAttachment(uri: Uri): TaskAttachment? {
+        return runCatching {
+            val cr = app.contentResolver
+            var displayName = "Файл"
+            var reportedSize = 0L
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) {
+                        c.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    }
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                        reportedSize = c.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+            val mime = cr.getType(uri).orEmpty()
+            attachmentsDir.mkdirs()
+            val safeExt = displayName.substringAfterLast('.', "").replace(Regex("[^a-zA-Z0-9]"), "").take(8)
+            val fileName = "att_${System.currentTimeMillis()}_${(1000..9999).random()}" +
+                if (safeExt.isNotEmpty()) ".$safeExt" else ""
+            val dest = File(attachmentsDir, fileName)
+            val maxBytes = 25L * 1024L * 1024L
+            var copied = 0L
+            cr.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        copied += r
+                        if (copied > maxBytes) {
+                            dest.delete()
+                            return null
+                        }
+                        out.write(buf, 0, r)
+                    }
+                }
+            } ?: return null
+            TaskAttachment(
+                uri = dest.absolutePath,
+                name = displayName.take(120),
+                mime = mime,
+                sizeBytes = if (copied > 0L) copied else reportedSize
+            )
+        }.getOrNull()
+    }
+
+    fun resolveAttachmentFile(path: String): File? {
+        if (path.isBlank()) return null
+        return runCatching {
+            val base = attachmentsDir.canonicalFile
+            val candidate = File(path).canonicalFile
+            val basePrefix = base.path + File.separator
+            if (candidate.path.startsWith(basePrefix) && candidate.exists() && candidate.isFile) {
+                candidate
+            } else null
+        }.getOrNull()
+    }
+
+    fun deleteAttachmentFile(path: String) {
+        resolveAttachmentFile(path)?.delete()
     }
 
     fun toggleStar(id: String) {

@@ -5,9 +5,13 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -15,6 +19,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
@@ -30,11 +35,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.todomd.data.TaskEntity
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 
 /**
- * Экран списка задач для умных категорий («Запланировано», «Входящие», «Важное», «Завершено»)
- * и пользовательских списков («Идеи», «Запуск приложения», «Медицина» и др.).
+ * Экран списка задач: «Запланировано», «Входящие», «Важное», «Завершено» и пользовательские списки.
+ * Выполнен в тёмном карточном стиле с фильтрами по датам, группами, блоком «Выполнено сегодня»
+ * и расширенной нижней панелью быстрого добавления.
  */
 class TaskListActivity : Activity() {
     companion object {
@@ -49,32 +58,69 @@ class TaskListActivity : Activity() {
         const val MODE_CUSTOM = "CUSTOM"
 
         private const val PAGE_SIZE = 50
+        private const val REQ_PICK_ATTACHMENT = 401
     }
+
+    private enum class DateFilter { ALL, TODAY, TOMORROW, WEEK }
 
     private lateinit var store: Store
     private lateinit var listStore: ListStore
-    private lateinit var adapter: TaskAdapter
-    private lateinit var input: EditText
-    private lateinit var undoBar: LinearLayout
-    private lateinit var undoText: TextView
-    private lateinit var barContainer: LinearLayout
+    private lateinit var adapter: TaskCardAdapter
+
+    // Header
+    private lateinit var headerNormalRow: LinearLayout
+    private lateinit var headerSearchRow: LinearLayout
+    private lateinit var headerTitleView: TextView
+    private lateinit var headerSubtitleView: TextView
+    private lateinit var searchInput: EditText
+    private lateinit var searchClearBtn: ImageView
+
+    // Filter pills & sort
+    private lateinit var filterScroll: HorizontalScrollView
+    private lateinit var filterRow: LinearLayout
     private lateinit var sortRow: LinearLayout
     private lateinit var sortLabel: TextView
     private lateinit var sortResetBtn: View
-    private lateinit var tagSection: LinearLayout
-    private lateinit var tagBar: LinearLayout
+
+    // Body & undo
     private lateinit var emptyView: TextView
-    private lateinit var searchHeader: SearchableHeader
+    private lateinit var undoBar: LinearLayout
+    private lateinit var undoText: TextView
+
+    // Quick-add bar
+    private lateinit var barContainer: LinearLayout
+    private lateinit var draftMetaScroll: HorizontalScrollView
+    private lateinit var draftMetaRow: LinearLayout
+    private lateinit var input: EditText
+    private lateinit var draftFolderBtn: FrameLayout
+    private lateinit var draftScheduleBtn: ImageView
+    private lateinit var draftAttachBtn: ImageView
 
     private var listMode = MODE_INBOX
     private var customListId: String? = null
     private var screenTitle = "Входящие"
-    private var selectedTag: String? = null
+    private var isSearchOpen = false
+    private var dateFilter = DateFilter.ALL
+    private var completedExpanded = false
     private var sort = 0
     private val sorts = arrayOf("дате выполнения", "дате завершения", "названию")
+
+    // Quick-add draft properties
+    private var draftListId: String? = null
+    private var draftDue: LocalDate? = null
+    private var draftRemindAt: LocalDateTime? = null
+    private var draftStarred = false
+    private var draftRepeat: Repeat? = null
+    private val draftAttachments = mutableListOf<TaskAttachment>()
+
+    // Data cache
     private var loadedCount = 0
     private var hasMore = true
     private var isLoading = false
+    private var lastActiveItems: List<TaskListItem> = emptyList()
+    private var lastDoneTodayItems: List<TaskListItem> = emptyList()
+    private var listMap: Map<String, CustomList> = emptyMap()
+
     private var searchJob: Job? = null
     private var loadJob: Job? = null
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -83,6 +129,7 @@ class TaskListActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setupSystemBars(Pal.BG)
         store = Store(this)
         listStore = ListStore(this)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -96,20 +143,19 @@ class TaskListActivity : Activity() {
             ?: intent.getStringExtra(EXTRA_TITLE)
             ?: defaultTitleFor(listMode)
 
+        resetDraftDefaults()
+
         val isDoneMode = listMode == MODE_DONE
-        adapter = TaskAdapter(
-            this,
-            if (isDoneMode) Mode.DONE else Mode.PLANNED,
-            onCheck = { item ->
-                if (isDoneMode) restoreDone(item) else complete(item)
-            },
-            onStar = { item ->
-                uiScope.launch {
-                    withContext(Dispatchers.IO) { store.toggleStar(item.id) }
-                    reload()
-                }
+        adapter = TaskCardAdapter(
+            ctx = this,
+            onCheck = { item, wasCompleted ->
+                if (wasCompleted || isDoneMode) restoreDone(item) else complete(item)
             },
             onOpen = { openTask(it) },
+            onToggleCompleted = {
+                completedExpanded = !completedExpanded
+                renderCurrentList()
+            },
             onEmptyChanged = { isEmpty ->
                 emptyView.visibility = if (isEmpty) View.VISIBLE else View.GONE
             }
@@ -121,51 +167,30 @@ class TaskListActivity : Activity() {
             fitsSystemWindows = true
         }
 
-        searchHeader = searchableHeader(
-            title = screenTitle,
-            color = Pal.TEXT,
-            back = true,
-            hint = "Поиск в списке",
-            onSearchOpen = {
-                barContainer.visibility = View.GONE
-                sortRow.visibility = View.GONE
-                tagSection.visibility = View.GONE
-                undoBar.visibility = View.GONE
-                emptyView.text = "Ничего не найдено"
-            },
-            onSearchClose = {
-                updateChrome()
-                reload()
-            },
-            onQueryChange = { q -> performSearch(q) },
-            menu = { v -> showMenu(v) }
-        )
-        root.addView(searchHeader.view)
+        // 1. Header
+        root.addView(buildHeader(), LinearLayout.LayoutParams(MATCH, WRAP))
 
-        tagBar = LinearLayout(this).apply {
+        // 2. Date filter pills (active lists)
+        filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(10), dp(16), dp(10))
+            setPadding(dp(16), dp(4), dp(16), dp(10))
         }
-        val tagScroll = HorizontalScrollView(this).apply {
+        filterScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            addView(tagBar)
+            visibility = if (isDoneMode) View.GONE else View.VISIBLE
+            addView(filterRow)
         }
-        tagSection = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            addView(tagScroll, LinearLayout.LayoutParams(MATCH, WRAP))
-            addView(divider())
-        }
-        root.addView(tagSection, LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(filterScroll, LinearLayout.LayoutParams(MATCH, WRAP))
 
+        // 3. Sort row (only for DONE mode)
         sortLabel = label("", 13f, Pal.DIM, mono = true).apply {
             setPadding(dp(16), dp(10), dp(8), dp(10))
             setOnClickListener { showSortMenu(it) }
         }
         sortRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 12)
+            background = roundStrokeBg(Pal.LIST_CARD, Pal.LIST_CARD_STROKE, 1f, 14)
             visibility = if (isDoneMode) View.VISIBLE else View.GONE
         }
         sortResetBtn = icon(R.drawable.ic_close, Pal.DIM) {
@@ -175,98 +200,88 @@ class TaskListActivity : Activity() {
         sortRow.addView(sortLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
         sortRow.addView(sortResetBtn)
         root.addView(sortRow, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-            setMargins(dp(16), dp(10), dp(16), dp(4))
+            setMargins(dp(16), dp(4), dp(16), dp(10))
         })
 
+        // 4. Task list RecyclerView
         val lm = LinearLayoutManager(this)
-        val list = RecyclerView(this).apply {
+        val recycler = RecyclerView(this).apply {
             layoutManager = lm
             adapter = this@TaskListActivity.adapter
+            clipToPadding = false
+            setPadding(0, dp(2), 0, dp(12))
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                    val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()
                     val total = lm.itemCount
                     val lastVisible = lm.findLastVisibleItemPosition()
-                    if (listMode == MODE_DONE && !isSearching && !isLoading && hasMore && total > 0 && lastVisible >= total - 5) {
+                    if (listMode == MODE_DONE && !isSearchOpen && !isLoading && hasMore && total > 0 && lastVisible >= total - 5) {
                         loadNextPage()
                     }
                 }
             })
         }
-        attachItemTouchHelper(list)
+        attachItemTouchHelper(recycler)
 
         emptyView = label(emptyText(), 15f, Pal.DIM).apply {
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.3f)
+            setPadding(dp(32), dp(24), dp(32), dp(24))
             visibility = View.GONE
         }
 
         val frame = FrameLayout(this)
-        frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(recycler, FrameLayout.LayoutParams(MATCH, MATCH))
         frame.addView(emptyView, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
+        // 5. Undo bar
         undoText = label("Задача завершена", 14f, Pal.TEXT)
         undoBar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 12)
+            background = roundStrokeBg(Pal.LIST_CARD, Pal.LIST_CARD_STROKE, 1f, 14)
             setPadding(dp(16), 0, dp(4), 0)
             visibility = View.GONE
         }
         undoBar.addView(undoText, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val undoBtn = label("ВЕРНУТЬ", 14f, Pal.ACCENT_COLOR, true).apply {
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+        val undoBtn = label("ВЕРНУТЬ", 13.5f, Pal.BLUE_BTN, true).apply {
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             background = ripple()
             setOnClickListener { undo() }
         }
         undoBar.addView(undoBtn)
         root.addView(undoBar, LinearLayout.LayoutParams(MATCH, WRAP).apply {
-            setMargins(dp(16), dp(4), dp(16), dp(4))
+            setMargins(dp(16), dp(4), dp(16), dp(6))
         })
 
-        input = EditText(this).apply {
-            hint = inputHint()
-            setTextColor(Pal.TEXT)
-            setHintTextColor(Pal.SYNTAX)
-            textSize = 16f
-            background = null
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            imeOptions = EditorInfo.IME_ACTION_DONE
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setOnEditorActionListener { _, action, _ ->
-                if (action == EditorInfo.IME_ACTION_DONE) {
-                    addTask()
-                    true
-                } else false
-            }
-        }
-        barContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Pal.BG)
-            setPadding(dp(16), dp(6), dp(16), dp(18))
-            visibility = if (isDoneMode) View.GONE else View.VISIBLE
-        }
-        val bar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundStrokeBg(Pal.CARD, Pal.CARD_STROKE, 1f, 16)
-            setPadding(dp(10), dp(3), dp(6), dp(3))
-        }
-        bar.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
-        bar.addView(icon(R.drawable.ic_add, Pal.ACCENT_COLOR) { addTask() })
-        barContainer.addView(bar)
-        root.addView(barContainer)
+        // 6. Redesigned Bottom Quick-Add Bar
+        barContainer = buildQuickAddBar(isDoneMode)
+        root.addView(barContainer, LinearLayout.LayoutParams(MATCH, WRAP))
 
         ViewCompat.setOnApplyWindowInsetsListener(barContainer) { v, insets ->
             val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
-            v.setPadding(dp(16), dp(6), dp(16), navBars.bottom + dp(18))
+            v.setPadding(dp(16), dp(8), dp(16), navBars.bottom + dp(14))
             insets
         }
 
         setContentView(root)
+
         savedInstanceState?.let { b ->
             sort = b.getInt("sort", 0)
-            selectedTag = b.getString("selected_tag")
+            completedExpanded = b.getBoolean("completed_expanded", false)
+            dateFilter = runCatching { DateFilter.valueOf(b.getString("date_filter", "ALL")) }
+                .getOrDefault(DateFilter.ALL)
+            if (b.containsKey("draft_list_id")) draftListId = b.getString("draft_list_id")
+            if (b.containsKey("draft_due")) {
+                draftDue = b.getString("draft_due")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            }
+            if (b.containsKey("draft_remind")) {
+                draftRemindAt = b.getString("draft_remind")?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() }
+            }
+            draftStarred = b.getBoolean("draft_starred", draftStarred)
+            b.getString("draft_attachments")?.let { rawAtt ->
+                draftAttachments.clear()
+                draftAttachments.addAll(TaskEntity.parseAttachments(rawAtt))
+            }
             undoId = b.getString("undo_id")
             if (b.getBoolean("undo_visible", false) && undoId != null) {
                 undoText.text = b.getString("undo_text", "Задача завершена")
@@ -274,7 +289,547 @@ class TaskListActivity : Activity() {
                 undoBar.postDelayed(hideUndo, 6000)
             }
         }
+        updateDraftVisuals()
         updateChrome()
+    }
+
+    private fun buildHeader(): LinearLayout {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Pal.BG)
+        }
+
+        headerNormalRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(10), dp(10))
+        }
+
+        // Circular back button
+        val backBtn = FrameLayout(this).apply {
+            background = circleBg(Color.parseColor("#1D202A"))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { finish() }
+        }
+        backBtn.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_back)
+                setColorFilter(Pal.TEXT)
+            },
+            FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+        )
+        headerNormalRow.addView(backBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+        // Category icon badge
+        val iconBox = buildHeaderIconBadge()
+        headerNormalRow.addView(iconBox, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            marginStart = dp(10)
+        })
+
+        // Title + subtitle stack
+        val titleStack = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        headerTitleView = TextView(this).apply {
+            text = screenTitle
+            textSize = 20f
+            setTextColor(Pal.TEXT)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        headerSubtitleView = TextView(this).apply {
+            text = scopeSubtitle(0)
+            textSize = 13f
+            setTextColor(Pal.DIM)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleStack.addView(headerTitleView)
+        titleStack.addView(headerSubtitleView, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            topMargin = dp(1)
+        })
+        headerNormalRow.addView(titleStack, LinearLayout.LayoutParams(0, WRAP, 1f).apply {
+            marginStart = dp(12)
+            marginEnd = dp(4)
+        })
+
+        // Search & More icons
+        val searchBtn = icon(R.drawable.ic_search, Color.parseColor("#B5B9C8"), box = 42, pad = 9) {
+            openSearch()
+        }
+        val moreBtn = icon(R.drawable.ic_more, Color.parseColor("#B5B9C8"), box = 42, pad = 9) { v ->
+            showMenu(v)
+        }
+        headerNormalRow.addView(searchBtn)
+        headerNormalRow.addView(moreBtn)
+
+        // Inline search row
+        headerSearchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(10))
+            visibility = View.GONE
+        }
+        val closeSearchBtn = FrameLayout(this).apply {
+            background = circleBg(Color.parseColor("#1D202A"))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { closeSearch() }
+        }
+        closeSearchBtn.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_back)
+                setColorFilter(Pal.TEXT)
+            },
+            FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+        )
+
+        searchInput = EditText(this).apply {
+            hint = "Поиск в списке..."
+            setTextColor(Pal.TEXT)
+            setHintTextColor(Pal.SYNTAX)
+            textSize = 15.5f
+            background = null
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(8), 0, dp(8), 0)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    searchClearBtn.visibility = if (!s.isNullOrEmpty()) View.VISIBLE else View.GONE
+                    performSearch(s?.toString().orEmpty())
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    hideKeyboard(this)
+                    true
+                } else false
+            }
+        }
+        searchClearBtn = icon(R.drawable.ic_close, Pal.DIM, box = 36, pad = 8) {
+            searchInput.text.clear()
+            searchInput.requestFocus()
+            showKeyboard(searchInput)
+        }.apply { visibility = View.GONE }
+
+        val searchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundStrokeBg(Pal.LIST_CARD, Pal.LIST_CARD_STROKE, 1f, 20)
+            setPadding(dp(12), 0, dp(4), 0)
+        }
+        searchBox.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_search)
+                setColorFilter(Pal.DIM)
+            },
+            LinearLayout.LayoutParams(dp(18), dp(18))
+        )
+        searchBox.addView(searchInput, LinearLayout.LayoutParams(0, MATCH, 1f))
+        searchBox.addView(searchClearBtn)
+
+        headerSearchRow.addView(closeSearchBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        headerSearchRow.addView(searchBox, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            marginStart = dp(10)
+        })
+
+        wrap.addView(headerNormalRow, LinearLayout.LayoutParams(MATCH, WRAP))
+        wrap.addView(headerSearchRow, LinearLayout.LayoutParams(MATCH, WRAP))
+        return wrap
+    }
+
+    private fun buildHeaderIconBadge(): FrameLayout {
+        val box = FrameLayout(this)
+        when (listMode) {
+            MODE_SCHEDULED -> {
+                box.background = roundBg(Pal.BLUE_ICON_BG, 13)
+                box.addView(
+                    ImageView(this).apply {
+                        setImageResource(R.drawable.ic_calendar_tray)
+                        setColorFilter(Color.parseColor("#5A8BFF"))
+                    },
+                    FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                )
+            }
+            MODE_INBOX -> {
+                box.background = roundBg(Color.parseColor("#3A291C"), 13)
+                box.addView(
+                    ImageView(this).apply {
+                        setImageResource(R.drawable.ic_inbox)
+                        setColorFilter(Pal.ORANGE)
+                    },
+                    FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                )
+            }
+            MODE_STARRED -> {
+                box.background = roundBg(Color.parseColor("#3E1D27"), 13)
+                box.addView(
+                    ImageView(this).apply {
+                        setImageResource(R.drawable.ic_spark_star)
+                        setColorFilter(Pal.PINK)
+                    },
+                    FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                )
+            }
+            MODE_DONE -> {
+                box.background = roundBg(Pal.GREEN_TINT_BG, 13)
+                box.addView(
+                    ImageView(this).apply {
+                        setImageResource(R.drawable.ic_check)
+                        setColorFilter(Pal.GREEN_FILL)
+                    },
+                    FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                )
+            }
+            else -> {
+                val meta = listStore.findList(customListId)
+                box.background = roundBg(meta?.iconBgColor() ?: Pal.BLUE_ICON_BG, 13)
+                box.addView(
+                    TextView(this).apply {
+                        text = meta?.icon ?: "📋"
+                        textSize = 19f
+                        gravity = Gravity.CENTER
+                    },
+                    FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER)
+                )
+            }
+        }
+        return box
+    }
+
+    private fun buildQuickAddBar(isDoneMode: Boolean): LinearLayout {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Pal.BG)
+            setPadding(dp(16), dp(8), dp(16), dp(14))
+            visibility = if (isDoneMode) View.GONE else View.VISIBLE
+        }
+
+        // Draft metadata chips row (shown when user picks due date, reminder, important, repeat or files)
+        draftMetaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        draftMetaScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(draftMetaRow)
+        }
+        container.addView(draftMetaScroll, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            bottomMargin = dp(8)
+        })
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // Left dark pill containing: [Folder Circle] [Input] [Schedule Icon] [Attach Icon]
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundStrokeBg(Pal.INPUT_PILL_BG, Pal.INPUT_PILL_STROKE, 1f, 27)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+
+        draftFolderBtn = FrameLayout(this).apply {
+            background = circleBg(Color.parseColor("#252834"))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { pickDraftList() }
+        }
+        pill.addView(draftFolderBtn, LinearLayout.LayoutParams(dp(38), dp(38)))
+
+        input = EditText(this).apply {
+            hint = "Новая задача..."
+            setTextColor(Pal.TEXT)
+            setHintTextColor(Color.parseColor("#6E7385"))
+            textSize = 15.5f
+            background = null
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(dp(12), dp(6), dp(6), dp(6))
+            setOnEditorActionListener { _, action, _ ->
+                if (action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_DONE) {
+                    addTask()
+                    true
+                } else false
+            }
+        }
+        pill.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+        draftScheduleBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_calendar_tray)
+            setColorFilter(Color.parseColor("#4F7BFF"))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openDraftOptions() }
+        }
+        pill.addView(draftScheduleBtn, LinearLayout.LayoutParams(dp(38), dp(38)))
+
+        draftAttachBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_attach)
+            setColorFilter(Color.parseColor("#8E94AA"))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { launchAttachmentPicker() }
+        }
+        pill.addView(draftAttachBtn, LinearLayout.LayoutParams(dp(38), dp(38)))
+
+        row.addView(pill, LinearLayout.LayoutParams(0, dp(54), 1f))
+
+        // Right blue circular submit button ↑
+        val sendBtn = FrameLayout(this).apply {
+            background = circleBg(Pal.BLUE_BTN)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { addTask() }
+        }
+        sendBtn.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_arrow_up)
+                setColorFilter(Pal.TEXT)
+            },
+            FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+        )
+        row.addView(sendBtn, LinearLayout.LayoutParams(dp(54), dp(54)).apply {
+            marginStart = dp(10)
+        })
+
+        container.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+        return container
+    }
+
+    private fun resetDraftDefaults() {
+        draftListId = if (listMode == MODE_CUSTOM) customListId else null
+        draftDue = if (listMode == MODE_SCHEDULED) LocalDate.now() else null
+        draftRemindAt = null
+        draftStarred = listMode == MODE_STARRED
+        draftRepeat = null
+        draftAttachments.clear()
+    }
+
+    private fun updateDraftVisuals() {
+        // Update left circular folder selector button
+        draftFolderBtn.removeAllViews()
+        val chosenList = listStore.findList(draftListId)
+        if (chosenList != null) {
+            draftFolderBtn.background = circleBg(chosenList.iconBgColor())
+            draftFolderBtn.addView(
+                TextView(this).apply {
+                    text = chosenList.icon
+                    textSize = 17f
+                    gravity = Gravity.CENTER
+                },
+                FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER)
+            )
+        } else {
+            draftFolderBtn.background = circleBg(Color.parseColor("#252834"))
+            draftFolderBtn.addView(
+                ImageView(this).apply {
+                    setImageResource(R.drawable.ic_inbox)
+                    setColorFilter(Color.parseColor("#DCE0EE"))
+                },
+                FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            )
+        }
+
+        val hasOptions = draftDue != null || draftRemindAt != null || draftStarred || draftRepeat != null
+        draftScheduleBtn.setColorFilter(if (hasOptions) Pal.BLUE_BTN else Color.parseColor("#5B82F5"))
+        draftAttachBtn.setColorFilter(if (draftAttachments.isNotEmpty()) Pal.BLUE_BTN else Color.parseColor("#8E94AA"))
+
+        // Populate draft metadata chips above input pill
+        draftMetaRow.removeAllViews()
+
+        val defaultDue = if (listMode == MODE_SCHEDULED) LocalDate.now() else null
+        val showDueChip = draftRemindAt != null || (draftDue != null && draftDue != defaultDue)
+        if (showDueChip) {
+            val txt = Fmt.dueChipLabel(draftDue, draftRemindAt)
+            draftMetaRow.addView(
+                makeDraftChip("🕒 $txt ×", Pal.TIME_CHIP_BG, Pal.TIME_CHIP_TEXT) {
+                    draftDue = defaultDue
+                    draftRemindAt = null
+                    updateDraftVisuals()
+                }
+            )
+        }
+        val defaultStarred = listMode == MODE_STARRED
+        if (draftStarred && !defaultStarred) {
+            draftMetaRow.addView(
+                makeDraftChip("★ Важно ×", Pal.IMPORTANT_BG, Pal.IMPORTANT_TEXT) {
+                    draftStarred = false
+                    updateDraftVisuals()
+                }
+            )
+        }
+        draftRepeat?.let { r ->
+            draftMetaRow.addView(
+                makeDraftChip("↻ ${Fmt.repeat(r)} ×", Pal.LIST_CHIP_BG, Color.parseColor("#C6CAD8")) {
+                    draftRepeat = null
+                    updateDraftVisuals()
+                }
+            )
+        }
+        draftAttachments.toList().forEach { att ->
+            draftMetaRow.addView(
+                makeDraftChip("📎 ${att.name.take(18)} ×", Pal.LIST_CHIP_BG, Color.parseColor("#C6CAD8")) {
+                    draftAttachments.remove(att)
+                    uiScope.launch(Dispatchers.IO) { store.deleteAttachmentFile(att.uri) }
+                    updateDraftVisuals()
+                }
+            )
+        }
+
+        draftMetaScroll.visibility = if (draftMetaRow.childCount > 0) View.VISIBLE else View.GONE
+    }
+
+    private fun makeDraftChip(text: String, bg: Int, color: Int, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(color)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = roundBg(bg, 10)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(6) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun pickDraftList() {
+        val lists = listStore.getLists()
+        val labels = listOf("📥 Входящие") + lists.map { "${it.icon} ${it.name}" }
+        PaperModal.actions(
+            ctx = this,
+            title = "Папка для задачи",
+            items = labels
+        ) { which ->
+            draftListId = if (which == 0) null else lists[which - 1].id
+            updateDraftVisuals()
+        }
+    }
+
+    private fun openDraftOptions() {
+        val starOption = if (draftStarred) "Убрать отметку «Важно»" else "Отметить «Важно»"
+        val items = listOf(
+            "Срок: Сегодня",
+            "Срок: Завтра",
+            "Выбрать дату…",
+            "Время напоминания…",
+            starOption,
+            "Повтор…",
+            "Сбросить параметры"
+        )
+        PaperModal.actions(
+            ctx = this,
+            title = "Параметры новой задачи",
+            items = items
+        ) { which ->
+            when (which) {
+                0 -> {
+                    draftDue = LocalDate.now()
+                    updateDraftVisuals()
+                }
+                1 -> {
+                    draftDue = LocalDate.now().plusDays(1)
+                    updateDraftVisuals()
+                }
+                2 -> {
+                    PaperModal.pickDate(this, draftDue ?: LocalDate.now()) { d ->
+                        draftDue = d
+                        updateDraftVisuals()
+                    }
+                }
+                3 -> {
+                    val baseDate = draftRemindAt?.toLocalDate() ?: draftDue ?: LocalDate.now()
+                    val baseTime = draftRemindAt?.toLocalTime() ?: LocalTime.now().plusHours(1).withMinute(0)
+                    PaperModal.pickTime(this, baseTime) { t ->
+                        draftDue = baseDate
+                        draftRemindAt = LocalDateTime.of(baseDate, t)
+                        updateDraftVisuals()
+                    }
+                }
+                4 -> {
+                    draftStarred = !draftStarred
+                    updateDraftVisuals()
+                }
+                5 -> {
+                    RepeatDialog.show(this, draftRepeat, draftDue ?: LocalDate.now()) { r ->
+                        draftRepeat = r
+                        if (r != null && draftDue == null) draftDue = LocalDate.now()
+                        updateDraftVisuals()
+                    }
+                }
+                6 -> {
+                    draftDue = if (listMode == MODE_SCHEDULED) LocalDate.now() else null
+                    draftRemindAt = null
+                    draftStarred = listMode == MODE_STARRED
+                    draftRepeat = null
+                    updateDraftVisuals()
+                }
+            }
+        }
+    }
+
+    private fun launchAttachmentPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        runCatching {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK_ATTACHMENT)
+        }.onFailure {
+            paperToast("Не удалось открыть выбор файла")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_ATTACHMENT && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            uiScope.launch {
+                val att = withContext(Dispatchers.IO) { store.importAttachment(uri) }
+                if (att != null) {
+                    draftAttachments.add(att)
+                    updateDraftVisuals()
+                    paperToast("Прикреплено: ${att.name}")
+                } else {
+                    paperToast("Файл слишком большой (макс. 25 МБ) или недоступен")
+                }
+            }
+        }
+    }
+
+    private fun openSearch() {
+        if (isSearchOpen) return
+        isSearchOpen = true
+        headerNormalRow.visibility = View.GONE
+        headerSearchRow.visibility = View.VISIBLE
+        updateChrome()
+        searchInput.requestFocus()
+        showKeyboard(searchInput)
+    }
+
+    private fun closeSearch(): Boolean {
+        if (!isSearchOpen) return false
+        isSearchOpen = false
+        hideKeyboard(searchInput)
+        searchInput.text.clear()
+        headerSearchRow.visibility = View.GONE
+        headerNormalRow.visibility = View.VISIBLE
+        updateChrome()
+        reload()
+        return true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -283,7 +838,13 @@ class TaskListActivity : Activity() {
         outState.putString("list_id", customListId)
         outState.putString("list_title", screenTitle)
         outState.putInt("sort", sort)
-        outState.putString("selected_tag", selectedTag)
+        outState.putBoolean("completed_expanded", completedExpanded)
+        outState.putString("date_filter", dateFilter.name)
+        outState.putString("draft_list_id", draftListId)
+        outState.putString("draft_due", draftDue?.toString())
+        outState.putString("draft_remind", draftRemindAt?.toString())
+        outState.putBoolean("draft_starred", draftStarred)
+        outState.putString("draft_attachments", TaskEntity.formatAttachments(draftAttachments))
         outState.putString("undo_id", undoId)
         outState.putString("undo_text", undoText.text.toString())
         outState.putBoolean("undo_visible", undoBar.visibility == View.VISIBLE)
@@ -301,7 +862,7 @@ class TaskListActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (::searchHeader.isInitialized && searchHeader.closeSearch()) return
+        if (closeSearch()) return
         super.onBackPressed()
     }
 
@@ -313,15 +874,19 @@ class TaskListActivity : Activity() {
         else -> listStore.findList(customListId)?.name ?: "Список"
     }
 
-    private fun inputHint(): String = when (listMode) {
-        MODE_SCHEDULED -> "Задача на сегодня"
-        MODE_STARRED -> "Новая важная задача"
-        MODE_CUSTOM -> "Новая задача в «$screenTitle»"
-        else -> "Новая задача"
+    private fun scopeSubtitle(count: Int): String {
+        val scope = when (listMode) {
+            MODE_SCHEDULED -> "все папки"
+            MODE_INBOX -> "без папки"
+            MODE_STARRED -> "избранное"
+            MODE_DONE -> "архив"
+            else -> listStore.findList(customListId)?.folder ?: "список"
+        }
+        return "${Fmt.pluralTasks(count)} · $scope"
     }
 
     private fun emptyText(): String = when (listMode) {
-        MODE_SCHEDULED -> "Нет запланированных задач.\nДобавьте срок любой задаче."
+        MODE_SCHEDULED -> "Нет запланированных задач.\nДобавьте новую задачу ниже."
         MODE_INBOX -> "Входящие пусты.\nВремя чистого листа."
         MODE_STARRED -> "Нет важных задач.\nОтметьте задачу звёздочкой."
         MODE_DONE -> "Пока нет завершённых задач"
@@ -329,14 +894,16 @@ class TaskListActivity : Activity() {
     }
 
     private fun updateChrome() {
-        val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
         val isDone = listMode == MODE_DONE
-        if (isSearching) {
+        if (isSearchOpen) {
             barContainer.visibility = View.GONE
+            filterScroll.visibility = View.GONE
             sortRow.visibility = View.GONE
-            emptyView.text = if (searchHeader.query.isBlank()) emptyText() else "Ничего не найдено"
+            undoBar.visibility = View.GONE
+            emptyView.text = if (searchInput.text.isNullOrBlank()) emptyText() else "Ничего не найдено"
         } else {
             barContainer.visibility = if (isDone) View.GONE else View.VISIBLE
+            filterScroll.visibility = if (isDone) View.GONE else View.VISIBLE
             sortRow.visibility = if (isDone) View.VISIBLE else View.GONE
             emptyView.text = emptyText()
         }
@@ -347,8 +914,8 @@ class TaskListActivity : Activity() {
     private fun reload() {
         sortLabel.text = "Сортировка по ${sorts[sort]} ▾"
         sortResetBtn.visibility = if (sort != 0) View.VISIBLE else View.GONE
-        if (::searchHeader.isInitialized && searchHeader.isSearchOpen && searchHeader.query.isNotBlank()) {
-            performSearch(searchHeader.query, debounce = false)
+        if (isSearchOpen && !searchInput.text.isNullOrBlank()) {
+            performSearch(searchInput.text.toString(), debounce = false)
             return
         }
         searchJob?.cancel()
@@ -358,7 +925,7 @@ class TaskListActivity : Activity() {
         isLoading = true
         loadJob = uiScope.launch {
             try {
-                val activeTag = selectedTag
+                listMap = listStore.getLists().associateBy { it.id }
                 val all = when (listMode) {
                     MODE_SCHEDULED -> store.scheduledListItems()
                     MODE_INBOX -> store.inboxListItems()
@@ -370,11 +937,21 @@ class TaskListActivity : Activity() {
                     }
                     else -> store.plannedListItems()
                 }
-                updateTagBar(all)
-                val items = if (activeTag != null) all.filter { activeTag in it.tags } else all
-                adapter.set(items, "")
+                val doneTodayRaw = if (listMode != MODE_DONE) store.doneTodayListItems() else emptyList()
+                val doneTodayScoped = when (listMode) {
+                    MODE_SCHEDULED -> doneTodayRaw.filter { it.due != null }
+                    MODE_INBOX -> doneTodayRaw.filter { it.listId.isNullOrBlank() }
+                    MODE_STARRED -> doneTodayRaw.filter { it.starred }
+                    MODE_CUSTOM -> doneTodayRaw.filter { it.listId == customListId }
+                    else -> emptyList()
+                }
+                lastActiveItems = all
+                lastDoneTodayItems = doneTodayScoped
+                headerSubtitleView.text = scopeSubtitle(all.size)
                 loadedCount = all.size
                 hasMore = listMode == MODE_DONE && all.size == PAGE_SIZE
+                rebuildFilterPills(all)
+                renderCurrentList()
             } finally {
                 if (loadJob === coroutineContext[Job]) {
                     isLoading = false
@@ -383,53 +960,160 @@ class TaskListActivity : Activity() {
         }
     }
 
+    private fun rebuildFilterPills(items: List<TaskListItem>) {
+        if (listMode == MODE_DONE || isSearchOpen) {
+            filterScroll.visibility = View.GONE
+            return
+        }
+        val today = LocalDate.now()
+        val tomorrow = today.plusDays(1)
+        val weekEnd = today.plusDays(7)
+        val todayCount = items.count { it.due != null && !it.due.isAfter(today) }
+        val tomorrowCount = items.count { it.due == tomorrow }
+        val weekCount = items.count { it.due != null && !it.due.isBefore(today) && !it.due.isAfter(weekEnd) }
+
+        val shouldShow = listMode == MODE_SCHEDULED || todayCount > 0 || tomorrowCount > 0 || weekCount > 0
+        filterScroll.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        if (!shouldShow) {
+            dateFilter = DateFilter.ALL
+            return
+        }
+
+        filterRow.removeAllViews()
+        addFilterPill("Все · ${items.size}", DateFilter.ALL)
+        addFilterPill(if (todayCount > 0) "Сегодня · $todayCount" else "Сегодня", DateFilter.TODAY)
+        addFilterPill(if (tomorrowCount > 0) "Завтра · $tomorrowCount" else "Завтра", DateFilter.TOMORROW)
+        addFilterPill(if (weekCount > 0) "На неделе · $weekCount" else "На неделе", DateFilter.WEEK)
+    }
+
+    private fun addFilterPill(text: String, value: DateFilter) {
+        val active = dateFilter == value
+        val pill = TextView(this).apply {
+            this.text = text
+            textSize = 13.5f
+            setTextColor(if (active) Pal.TEXT else Color.parseColor("#C2C6D4"))
+            typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = if (active) {
+                roundBg(Pal.BLUE_BTN, 20)
+            } else {
+                roundStrokeBg(Pal.LIST_CARD, Pal.LIST_CARD_STROKE, 1f, 20)
+            }
+            setPadding(dp(15), dp(8), dp(15), dp(8))
+            setOnClickListener {
+                dateFilter = value
+                rebuildFilterPills(lastActiveItems)
+                renderCurrentList()
+            }
+        }
+        filterRow.addView(pill, LinearLayout.LayoutParams(WRAP, WRAP).apply {
+            marginEnd = dp(8)
+        })
+    }
+
+    private fun renderCurrentList() {
+        val today = LocalDate.now()
+        val tomorrow = today.plusDays(1)
+        val weekEnd = today.plusDays(7)
+
+        val filtered = if (listMode == MODE_DONE) {
+            lastActiveItems
+        } else {
+            when (dateFilter) {
+                DateFilter.ALL -> lastActiveItems
+                DateFilter.TODAY -> lastActiveItems.filter { it.due != null && !it.due.isAfter(today) }
+                DateFilter.TOMORROW -> lastActiveItems.filter { it.due == tomorrow }
+                DateFilter.WEEK -> lastActiveItems.filter {
+                    it.due != null && !it.due.isBefore(today) && !it.due.isAfter(weekEnd)
+                }
+            }
+        }
+
+        val rows = mutableListOf<TaskCardAdapter.Row>()
+        if (listMode == MODE_DONE) {
+            for (item in filtered) {
+                rows.add(
+                    TaskCardAdapter.Row.TaskCard(
+                        item = item,
+                        listMeta = item.listId?.let { listMap[it] },
+                        isCompletedRow = true,
+                        showDueChip = true
+                    )
+                )
+            }
+        } else {
+            val hasDatedItems = filtered.any { it.due != null }
+            if (hasDatedItems) {
+                val grouped = linkedMapOf<LocalDate?, MutableList<TaskListItem>>()
+                for (item in filtered) {
+                    grouped.getOrPut(item.due) { mutableListOf() }.add(item)
+                }
+                for ((dateKey, groupItems) in grouped) {
+                    rows.add(TaskCardAdapter.Row.DateHeader(Fmt.groupDivider(dateKey)))
+                    for (item in groupItems) {
+                        rows.add(
+                            TaskCardAdapter.Row.TaskCard(
+                                item = item,
+                                listMeta = item.listId?.let { listMap[it] },
+                                isCompletedRow = false,
+                                showDueChip = false
+                            )
+                        )
+                    }
+                }
+            } else {
+                for (item in filtered) {
+                    rows.add(
+                        TaskCardAdapter.Row.TaskCard(
+                            item = item,
+                            listMeta = item.listId?.let { listMap[it] },
+                            isCompletedRow = false,
+                            showDueChip = false
+                        )
+                    )
+                }
+            }
+
+            if (lastDoneTodayItems.isNotEmpty()) {
+                rows.add(TaskCardAdapter.Row.CompletedHeader(lastDoneTodayItems.size, completedExpanded))
+                if (completedExpanded) {
+                    for (doneItem in lastDoneTodayItems) {
+                        rows.add(
+                            TaskCardAdapter.Row.TaskCard(
+                                item = doneItem,
+                                listMeta = doneItem.listId?.let { listMap[it] },
+                                isCompletedRow = true,
+                                showDueChip = false
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        adapter.submit(rows, "")
+    }
+
     private fun loadNextPage() {
         if (listMode != MODE_DONE || isLoading || !hasMore) return
         isLoading = true
         loadJob = uiScope.launch {
             try {
                 val more = store.doneListItems(sort, PAGE_SIZE, loadedCount)
-                val activeTag = selectedTag
-                val filtered = if (activeTag != null) more.filter { activeTag in it.tags } else more
-                adapter.append(filtered)
+                val extraRows = more.map { item ->
+                    TaskCardAdapter.Row.TaskCard(
+                        item = item,
+                        listMeta = item.listId?.let { listMap[it] },
+                        isCompletedRow = true,
+                        showDueChip = true
+                    )
+                }
+                adapter.appendTaskCards(extraRows)
                 loadedCount += more.size
                 hasMore = more.size == PAGE_SIZE
             } finally {
                 if (loadJob === coroutineContext[Job]) isLoading = false
             }
         }
-    }
-
-    private fun updateTagBar(items: List<TaskListItem>) {
-        val tags = items.flatMap { it.tags }.distinct().sorted()
-        if (selectedTag != null && selectedTag !in tags) selectedTag = null
-        val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
-        if (tags.isEmpty() || isSearching) {
-            tagSection.visibility = View.GONE
-            return
-        }
-        tagSection.visibility = View.VISIBLE
-        tagBar.removeAllViews()
-        addTagChip("Все", null)
-        for (tag in tags) addTagChip("#$tag", tag)
-    }
-
-    private fun addTagChip(text: String, tagValue: String?) {
-        val active = selectedTag == tagValue
-        val chip = label(
-            text = text,
-            sp = 12f,
-            color = if (active) Pal.TEXT else Pal.TAG_TEXT,
-            mono = true
-        ).apply {
-            background = if (active) roundBg(Pal.ACCENT_COLOR, 14) else roundBg(Pal.TAG_BG, 14)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener {
-                selectedTag = if (tagValue != null && selectedTag == tagValue) null else tagValue
-                reload()
-            }
-        }
-        tagBar.addView(chip, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(6) })
     }
 
     private fun performSearch(query: String, debounce: Boolean = true) {
@@ -444,6 +1128,7 @@ class TaskListActivity : Activity() {
         emptyView.text = "Ничего не найдено"
         searchJob = uiScope.launch {
             if (debounce) delay(160)
+            listMap = listStore.getLists().associateBy { it.id }
             val folder = if (listMode == MODE_DONE) Folder.DONE else Folder.PLANNED
             val raw = store.searchListItems(cleanQuery, folder)
             val filtered = when (listMode) {
@@ -453,7 +1138,15 @@ class TaskListActivity : Activity() {
                 MODE_CUSTOM -> raw.filter { it.listId == customListId }
                 else -> raw
             }
-            adapter.set(filtered, cleanQuery)
+            val rows = filtered.map { item ->
+                TaskCardAdapter.Row.TaskCard(
+                    item = item,
+                    listMeta = item.listId?.let { listMap[it] },
+                    isCompletedRow = listMode == MODE_DONE,
+                    showDueChip = true
+                )
+            }
+            adapter.submit(rows, cleanQuery)
         }
     }
 
@@ -461,14 +1154,25 @@ class TaskListActivity : Activity() {
         val raw = input.text.toString().trim()
         if (raw.isEmpty()) return
         input.text.clear()
-        val tag = selectedTag
-        val text = if (tag != null && tag !in Tags.extract(raw)) "$raw #$tag" else raw
-        val due = if (listMode == MODE_SCHEDULED) LocalDate.now() else null
-        val starred = listMode == MODE_STARRED
-        val listId = if (listMode == MODE_CUSTOM) customListId else null
+        val due = draftDue
+        val remindAt = draftRemindAt
+        val starred = draftStarred
+        val repeat = draftRepeat
+        val targetListId = draftListId
+        val attachments = draftAttachments.toList()
+        resetDraftDefaults()
+        updateDraftVisuals()
         uiScope.launch {
             withContext(Dispatchers.IO) {
-                store.create(text, due = due, starred = starred, listId = listId)
+                store.create(
+                    title = raw,
+                    due = due,
+                    starred = starred,
+                    listId = targetListId,
+                    remindAt = remindAt,
+                    repeat = repeat,
+                    attachments = attachments
+                )
             }
             reload()
         }
@@ -573,11 +1277,13 @@ class TaskListActivity : Activity() {
 
     private fun attachItemTouchHelper(rv: RecyclerView) {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rect = RectF()
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Pal.TEXT
             textSize = dp(13).toFloat()
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
+        val radius = dp(20).toFloat()
 
         val callback = object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN,
@@ -586,9 +1292,10 @@ class TaskListActivity : Activity() {
             private var dragged = false
 
             override fun getMovementFlags(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int {
-                val isSearching = ::searchHeader.isInitialized && searchHeader.isSearchOpen
-                if (listMode == MODE_DONE || isSearching) return 0
-                val dragFlags = if ((listMode == MODE_INBOX || listMode == MODE_CUSTOM) && selectedTag == null) {
+                val pos = viewHolder.bindingAdapterPosition
+                if (pos == RecyclerView.NO_POSITION || listMode == MODE_DONE || isSearchOpen) return 0
+                if (adapter.activeTaskAt(pos) == null) return 0
+                val dragFlags = if ((listMode == MODE_INBOX || listMode == MODE_CUSTOM) && dateFilter == DateFilter.ALL) {
                     ItemTouchHelper.UP or ItemTouchHelper.DOWN
                 } else 0
                 return makeMovementFlags(dragFlags, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT)
@@ -602,24 +1309,17 @@ class TaskListActivity : Activity() {
                 val from = viewHolder.bindingAdapterPosition
                 val to = target.bindingAdapterPosition
                 if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
+                if (!adapter.canDrag(from, to)) return false
                 adapter.moveItem(from, to)
                 dragged = true
                 return true
             }
 
-            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
-                super.onSelectedChanged(viewHolder, actionState)
-                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
-                    viewHolder?.itemView?.setBackgroundColor(Pal.CARD)
-                }
-            }
-
             override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
                 super.clearView(recyclerView, viewHolder)
-                viewHolder.itemView.setBackgroundColor(Color.TRANSPARENT)
                 if (dragged) {
                     dragged = false
-                    val ids = adapter.currentIds()
+                    val ids = adapter.activeTaskIds()
                     uiScope.launch { store.updateSortOrder(ids) }
                 }
             }
@@ -627,7 +1327,10 @@ class TaskListActivity : Activity() {
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
                 val pos = viewHolder.bindingAdapterPosition
                 if (pos == RecyclerView.NO_POSITION) return
-                val item = adapter.itemAt(pos)
+                val item = adapter.activeTaskAt(pos) ?: run {
+                    adapter.notifyItemChanged(pos)
+                    return
+                }
                 if (direction == ItemTouchHelper.RIGHT) {
                     adapter.removeAt(pos)
                     complete(item)
@@ -662,18 +1365,24 @@ class TaskListActivity : Activity() {
                 if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE && dX != 0f) {
                     val v = viewHolder.itemView
                     bgPaint.color = if (dX > 0) Pal.GREEN else Pal.PINK
-                    val left = if (dX > 0) v.left.toFloat() else (v.right + dX).coerceAtLeast(v.left.toFloat())
-                    val right = if (dX > 0) (v.left + dX).coerceAtMost(v.right.toFloat()) else v.right.toFloat()
+                    val padH = dp(16).toFloat()
+                    val padBottom = dp(12).toFloat()
+                    rect.set(
+                        v.left + padH,
+                        v.top.toFloat(),
+                        v.right - padH,
+                        v.bottom - padBottom
+                    )
                     val save = c.save()
-                    c.clipRect(left, v.top.toFloat(), right, v.bottom.toFloat())
-                    c.drawRect(left, v.top.toFloat(), right, v.bottom.toFloat(), bgPaint)
-                    val textY = v.top + (v.height - (textPaint.descent() + textPaint.ascent())) / 2f
+                    c.clipRect(rect)
+                    c.drawRoundRect(rect, radius, radius, bgPaint)
+                    val textY = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
                     if (dX > 0) {
-                        c.drawText("Выполнить", v.left + dp(20).toFloat(), textY, textPaint)
+                        c.drawText("Выполнить", rect.left + dp(20), textY, textPaint)
                     } else {
                         val label = "Завтра / Корзина"
                         val w = textPaint.measureText(label)
-                        c.drawText(label, v.right - w - dp(20), textY, textPaint)
+                        c.drawText(label, rect.right - w - dp(20), textY, textPaint)
                     }
                     c.restoreToCount(save)
                 }

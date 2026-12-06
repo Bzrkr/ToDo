@@ -9,6 +9,9 @@ import com.todomd.Repeat
 import com.todomd.Step
 import com.todomd.Tags
 import com.todomd.Task
+import com.todomd.TaskAttachment
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -36,7 +39,8 @@ data class TaskEntity(
     val tagsRaw: String = "",
     val sortOrder: Int = 0,
     val updatedAt: Long = System.currentTimeMillis(),
-    val listId: String? = null
+    val listId: String? = null,
+    val attachmentsRaw: String = ""
 ) {
     fun toTask(): Task {
         val repeat = repeatUnit?.let { u ->
@@ -49,6 +53,7 @@ data class TaskEntity(
             )
         }
         val steps = parseSteps(stepsRaw)
+        val attachments = parseAttachments(attachmentsRaw)
         return Task(
             id = id,
             title = title,
@@ -61,7 +66,8 @@ data class TaskEntity(
             from = fromId,
             steps = steps,
             note = note,
-            listId = listId
+            listId = listId,
+            attachments = attachments
         )
     }
 
@@ -87,7 +93,8 @@ data class TaskEntity(
                 note = task.note,
                 tagsRaw = Tags.extract(task.title, task.note).joinToString(","),
                 updatedAt = System.currentTimeMillis(),
-                listId = task.listId
+                listId = task.listId,
+                attachmentsRaw = formatAttachments(task.attachments)
             )
         }
 
@@ -106,6 +113,50 @@ data class TaskEntity(
                     else -> null
                 }
             }.toMutableList()
+        }
+
+        fun formatAttachments(list: List<TaskAttachment>): String {
+            if (list.isEmpty()) return ""
+            val arr = JSONArray()
+            for (a in list) {
+                arr.put(
+                    JSONObject().apply {
+                        put("uri", a.uri)
+                        put("name", a.name)
+                        put("mime", a.mime)
+                        put("size", a.sizeBytes)
+                    }
+                )
+            }
+            return arr.toString()
+        }
+
+        fun parseAttachments(raw: String): MutableList<TaskAttachment> {
+            if (raw.isBlank()) return mutableListOf()
+            return runCatching {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<TaskAttachment>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("name").trim()
+                    if (name.isNotEmpty()) {
+                        out.add(
+                            TaskAttachment(
+                                uri = o.optString("uri"),
+                                name = name,
+                                mime = o.optString("mime"),
+                                sizeBytes = o.optLong("size", 0L).coerceAtLeast(0L)
+                            )
+                        )
+                    }
+                }
+                out
+            }.getOrElse { mutableListOf() }
+        }
+
+        fun countAttachments(raw: String): Int {
+            if (raw.isBlank()) return 0
+            return runCatching { JSONArray(raw).length() }.getOrDefault(0)
         }
     }
 }
